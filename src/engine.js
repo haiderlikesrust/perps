@@ -1,0 +1,579 @@
+import { HLInfo } from './hl/info.js';
+import { HLWs } from './hl/ws.js';
+import { Market, TIMEFRAMES } from './market.js';
+import { Journal } from './journal.js';
+import { Risk } from './risk.js';
+import { PaperExchange } from './exchange/paper.js';
+import { StrategyPool } from './strategies/pool.js';
+import { signalAt } from './strategies/dsl.js';
+import { LLM } from './ai/openrouter.js';
+import { Brain } from './ai/brain.js';
+import { evolve, evaluateAll, reflect, robust } from './ai/evolver.js';
+import { NewsFeed, keywordClassify } from './news.js';
+import { WalletTracker } from './wallets.js';
+import { clamp, log, logBuffer, readJson, writeJson, round, shortAddr } from './util.js';
+
+const BAR_MS = 300e3;
+const pick = (o, keys) => (o ? Object.fromEntries(keys.filter(k => o[k] !== undefined && o[k] !== null).map(k => [k, o[k]])) : undefined);
+
+export class Engine {
+  constructor(cfg) {
+    this.cfg = cfg; this.mode = cfg.mode;
+    const testnet = this.mode === 'testnet';
+    this.info = new HLInfo({ testnet });
+    this.mainInfo = testnet ? new HLInfo({ testnet: false }) : this.info; // whales live on mainnet
+    this.ws = new HLWs({ testnet });
+    this.market = new Market(cfg, this.info, this.ws);
+    this.journal = new Journal();
+    this.pool = new StrategyPool();
+    this.llm = new LLM(cfg);
+    this.brain = new Brain(cfg, this.llm, this.pool);
+    this.risk = new Risk(cfg);
+    this.news = new NewsFeed(cfg, this.market);
+    this.wallets = new WalletTracker(cfg, this.mainInfo, this.market);
+    this.stateFile = `state.${this.mode}.json`;
+    this.state = readJson(this.stateFile, { meta: {}, cooldowns: {}, peakEquity: 0, day: '', dayStartEquity: 0, lossStreak: 0, pausedUntil: 0, halted: null, dayHalted: false, manualPause: false });
+    this.jobs = []; this.working = false;
+    this.decisions = []; this.seenSignals = new Map();
+    this.equityNow = 0; this.startedAt = Date.now(); this.newsInFlight = 0;
+    this.timers = [];
+    this.sched = {};      // name -> { every, next } for the dashboard
+    this.lastScan = null; // what the last bar-close scan looked at
+    this.ready = false; this.nextBarAt = 0;
+  }
+
+  // ------------------------------------------------------------------ lifecycle
+  async start() {
+    log('engine', `mode: ${this.mode.toUpperCase()}${this.mode === 'live' ? '  — REAL MONEY' : ''}`);
+    if (this.mode === 'paper') this.exchange = new PaperExchange(this.cfg, this.market);
+    else { const { LiveExchange } = await import('./exchange/live.js'); this.exchange = new LiveExchange(this.cfg, this.market, { testnet: this.mode === 'testnet' }); }
+
+    log('ai', this.llm.hasKey ? `OpenRouter ready — news: ${this.cfg.ai.fastModel}, decisions: ${this.cfg.ai.decisionModel}, research: ${this.cfg.ai.evolutionModel}` : 'no OPENROUTER_API_KEY — running on rules only (no AI trade approval, no AI news reading, strategies evolve by random mutation)', this.llm.hasKey ? 'info' : 'warn');
+
+    this.ws.start();
+    log('market', 'loading market data (the first start downloads weeks of history and takes ~2 minutes — Hyperliquid rate limit; later starts are quick)…');
+    await this.market.init();
+    await this.exchange.init();
+    await this.reconcile();
+    this.equityNow = await this.exchange.equity();
+    this.risk.update(this.state, this.equityNow);
+
+    if (this.cfg.evolution.enabled && (this.pool.generation === 0 || Date.now() - this.pool.lastEvolvedAt > this.cfg.evolution.everyHours * 3600e3)) await this.evolveNow();
+    else { evaluateAll(this.pool, this.market, this.cfg); this.pool.save(); }
+    log('engine', `active strategies: ${this.pool.active().map(s => s.id).join(', ')}`);
+
+    this.market.onMids = mids => this.onMids(mids);
+    this.market.startLive();
+    this.news.onItem = item => { this.onNews(item).catch(e => log('news', e.stack || e.message, 'error')); };
+    this.wallets.onEvent = ev => { this.onWalletEvent(ev).catch(e => log('wallets', e.stack || e.message, 'error')); };
+    this.news.start();
+    this.wallets.start().catch(e => log('wallets', e.message, 'error'));
+
+    this.scheduleBar();
+    this.every(60e3, () => this.minute(), true, 'accounting');
+    this.every(300e3, () => this.status(), false);
+    if (this.cfg.ai.reviewMinutes > 0) this.every(this.cfg.ai.reviewMinutes * 60e3, () => this.review(), false, 'review');
+    if (this.cfg.evolution.enabled) this.every(600e3, () => { if (Date.now() - this.pool.lastEvolvedAt > this.cfg.evolution.everyHours * 3600e3) return this.evolveNow(); }, false);
+    this.status();
+    this.ready = true;
+  }
+
+  async stop() {
+    this.stopped = true;
+    this.timers.forEach(clearInterval); clearTimeout(this.barTimer);
+    this.news.stop(); this.wallets.stop(); this.ws.stop(); this.market.stop();
+    this.market.saveAllCaches();
+    this.save();
+    const n = this.exchange?.positions().size ?? 0;
+    if (n) log('engine', this.mode === 'paper' ? `${n} paper position(s) left open; they are re-checked against the market when the bot restarts` : `${n} position(s) left open — their stop-loss and take-profit orders stay on the exchange`, 'warn');
+  }
+
+  every(ms, fn, now = true, name = null) {
+    const run = async () => { if (name) this.sched[name] = { every: ms, next: Date.now() + ms }; try { await fn(); } catch (e) { log('engine', e.stack || e.message, 'error'); } };
+    if (name) this.sched[name] = { every: ms, next: Date.now() + ms };
+    if (now) run();
+    this.timers.push(setInterval(run, ms));
+  }
+
+  save() { writeJson(this.stateFile, this.state); }
+
+  /** Serialise everything that touches the exchange; higher priority jumps the line (news is urgent). */
+  enqueue(fn, priority = 0) {
+    return new Promise(resolve => {
+      this.jobs.push({ fn, priority, resolve });
+      this.jobs.sort((a, b) => b.priority - a.priority);
+      this.pump();
+    });
+  }
+
+  async pump() {
+    if (this.working) return;
+    this.working = true;
+    while (this.jobs.length) {
+      const j = this.jobs.shift();
+      try { j.resolve(await j.fn()); } catch (e) { log('engine', e.stack || e.message, 'error'); j.resolve(null); }
+    }
+    this.working = false;
+  }
+
+  /** Bring saved bookkeeping in line with what the exchange actually holds. */
+  async reconcile() {
+    const pos = this.exchange.positions();
+    for (const coin of Object.keys(this.state.meta)) {
+      if (pos.has(coin)) continue;
+      const m = this.state.meta[coin];
+      this.journal.closeTrade(m.tradeId, { exit: this.market.price(coin), pnl: 0, r: 0, fee: 0, reason: 'closed_while_offline' });
+      delete this.state.meta[coin];
+      log('engine', `${coin}: position was closed while the bot was offline`, 'warn');
+    }
+    for (const coin of pos.keys()) {
+      if (this.state.meta[coin]) continue;
+      if (this.mode === 'paper') await this.exchange.close(coin, 'orphan');
+      else log('engine', `${coin}: position on the account was not opened by this bot — leaving it alone`, 'warn');
+    }
+    this.save();
+  }
+
+  // ------------------------------------------------------------------ price ticks: triggers + trailing
+  onMids(mids) {
+    const now = Date.now();
+    if (this.ticking || now - (this.lastTick || 0) < 1000) return;
+    this.ticking = true; this.lastTick = now;
+    this.enqueue(() => this.tick(mids), 5).finally(() => { this.ticking = false; });
+  }
+
+  async tick(mids) {
+    if (this.mode === 'paper' || Date.now() - (this.lastSync || 0) > 4000) {
+      this.lastSync = Date.now();
+      let closed = [];
+      try { closed = await this.exchange.sync(mids); }
+      catch (e) { if (Date.now() - (this.lastSyncWarn || 0) > 60e3) { this.lastSyncWarn = Date.now(); log('engine', `exchange sync failed: ${e.message}`, 'warn'); } }
+      for (const c of closed) this.onClosed(c);
+    }
+    const r = this.cfg.risk;
+    for (const m of Object.values(this.state.meta)) {
+      const px = mids[m.coin];
+      if (!px) continue;
+      const dir = m.side === 'long' ? 1 : -1;
+      const riskDist = m.entry * (m.stopPct / 100);
+      const R = (dir * (px - m.entry)) / riskDist;
+      m.peakR = Math.max(m.peakR ?? 0, R); m.nowR = R;
+      if (Date.now() - m.openedAt > m.maxHoldMs) { await this.closePosition(m.coin, 'time_stop'); continue; }
+      let want = m.stop;
+      const better = x => dir * (x - want) > 0;
+      if (R >= r.breakevenAtR) { const be = m.entry * (1 + dir * 0.0012); if (better(be)) want = be; }
+      if (R >= r.trailStartR) { const tr = px - dir * r.trailDistR * riskDist; if (better(tr)) want = tr; }
+      if (dir * (want - m.stop) >= 0.15 * riskDist) {
+        try { await this.exchange.setStop(m.coin, want); m.stop = want; this.save(); log('trade', `${m.coin} stop → ${fmtPx(want)} (${R.toFixed(1)}R open profit)`); }
+        catch (e) { log('trade', `${m.coin} stop update failed: ${e.message}`, 'warn'); }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ rule strategies on bar close
+  scheduleBar() {
+    if (this.stopped) return;
+    const next = Math.floor(Date.now() / BAR_MS) * BAR_MS + BAR_MS + 4000;
+    this.nextBarAt = next;
+    this.barTimer = setTimeout(async () => {
+      try { await this.onBarClose(); } catch (e) { log('engine', e.stack || e.message, 'error'); }
+      this.scheduleBar();
+    }, next - Date.now());
+  }
+
+  async onBarClose() {
+    const closedT = await this.market.syncClosed();
+    const signals = [];
+    const scan = { ts: Date.now(), strategies: [], checks: 0, stale: 0, signals: 0 };
+    for (const g of this.pool.rules('active')) {
+      if (!Market.tfJustClosed(g.timeframe, closedT)) continue;
+      scan.strategies.push(g.id);
+      const tfMs = TIMEFRAMES[g.timeframe];
+      for (const coin of this.market.universe) {
+        const f = this.market.features(coin, g.timeframe);
+        if (!f || f.n < 220) continue;
+        const i = f.n - 1;
+        if (f.t[i] + tfMs !== closedT + BAR_MS) { scan.stale++; continue; } // stale data for this coin
+        scan.checks++;
+        const side = signalAt(g, f, i);
+        if (!side) continue;
+        const stopPct = clamp(g.stopAtr * f.atr_pct[i], this.cfg.risk.minStopPct, this.cfg.risk.maxStopPct);
+        signals.push({
+          ts: Date.now(), coin, side, strategy: g.id, reason: g.description, stopPct, tpPct: stopPct * (g.tpAtr / g.stopAtr),
+          leverage: g.leverage, maxHoldMs: g.maxHoldBars * tfMs, strength: clamp(0.55 + 0.05 * Math.max(0, robust(g.backtest)), 0.55, 0.8),
+        });
+      }
+    }
+    scan.signals = signals.length; scan.coins = this.market.universe.length; scan.found = signals.slice(0, 8).map(x => `${x.strategy} ${x.side} ${x.coin}`);
+    this.lastScan = scan;
+    if (!signals.length) return;
+    for (const s of signals) {
+      s.confluence = signals.filter(o => o !== s && o.coin === s.coin && o.side === s.side).map(o => o.strategy);
+      s.strength = Math.min(1, s.strength + 0.12 * s.confluence.length);
+      s.rank = s.strength * this.pool.weight(s.strategy);
+    }
+    signals.sort((a, b) => b.rank - a.rank);
+    log('signal', `bar close: ${signals.length} signal(s) — ${signals.slice(0, 6).map(s => `${s.strategy} ${s.side} ${s.coin}`).join(', ')}`);
+    // Only the best few go on to (paid) AI review: there are never more free slots than that.
+    const budget = Math.max(1, this.cfg.risk.maxOpenPositions - Object.keys(this.state.meta).length + 1);
+    const seen = new Set();
+    for (const s of signals) {
+      if (seen.has(s.coin)) continue;
+      seen.add(s.coin);
+      if (seen.size > budget) break;
+      this.handleSignal(s).catch(e => log('engine', e.stack || e.message, 'error'));
+    }
+  }
+
+  // ------------------------------------------------------------------ whale copy
+  async onWalletEvent(ev) {
+    const w = this.cfg.wallets;
+    const big = ev.deltaUsd >= w.minNotionalUsd && ev.accountPct >= w.minAccountPct;
+    if (big || ev.action === 'close') this.journal.event('whale', ev);
+
+    const held = this.state.meta[ev.coin];
+    if (w.copyExits && held?.sourceWallet === ev.address && (ev.action === 'close' || (ev.action === 'flip' && ev.side !== held.side))) {
+      log('whale', `${shortAddr(ev.address)} exited ${ev.coin} — closing our copy`);
+      await this.enqueue(() => this.closePosition(ev.coin, 'whale_exit'), 8);
+      if (ev.action === 'close') return;
+    }
+    if (!big || !['open', 'flip', 'increase'].includes(ev.action)) return;
+    const a = this.market.assets.get(ev.coin);
+    if (!a || a.dayVol < this.cfg.universe.eventMinDayVolumeUsd) return;
+    log('whale', `${shortAddr(ev.address)} ${ev.action} ${ev.side.toUpperCase()} ${ev.coin} $${(ev.deltaUsd / 1e3).toFixed(0)}k (${ev.accountPct}% of account, ${ev.leverage ?? '?'}x)`);
+    if (!(await this.market.ensureCoin(ev.coin))) return;
+
+    const pos = this.wallets.positioning(ev.coin);
+    const agree = ev.side === 'long' ? pos.longs : pos.shorts, against = ev.side === 'long' ? pos.shorts : pos.longs;
+    const strength = clamp(0.5 + 0.08 * (agree - 1) - 0.08 * against + Math.min(0.15, ev.accountPct / 200) - (ev.action === 'increase' ? 0.1 : 0), 0.3, 1);
+    const stopPct = clamp(Math.max(1.5 * this.market.atrPct(ev.coin, '1h', 0), 3 * this.market.atrPct(ev.coin, '5m', 0.4)), this.cfg.risk.minStopPct, this.cfg.risk.maxStopPct);
+    await this.handleSignal({
+      ts: Date.now(), coin: ev.coin, side: ev.side, strategy: 'whale_copy', strength, stopPct, tpPct: stopPct * 2.5, maxHoldMs: 24 * 3600e3,
+      reason: `top account ${shortAddr(ev.address)} (${ev.monthRoi != null ? `+${Math.round(ev.monthRoi * 100)}% month ROI` : 'manual follow'}) ${ev.action} ${ev.side} $${Math.round(ev.deltaUsd / 1e3)}k = ${ev.accountPct}% of its account at ${ev.leverage ?? '?'}x`,
+      sourceWallet: ev.address,
+    });
+  }
+
+  // ------------------------------------------------------------------ news
+  async onNews(item) {
+    if (!item.coins.length && !item.macro) return;
+    const minVol = this.cfg.universe.eventMinDayVolumeUsd;
+    const names = [...new Set([...item.coins, ...(item.macro || !item.coins.length ? ['BTC'] : [])])]
+      .filter(c => (this.market.assets.get(c)?.dayVol ?? 0) >= minVol && !this.cfg.universe.exclude.includes(c));
+    if (!names.length) return;
+    const candidates = names.map(c => pick(this.market.snapshot(c), ['coin', 'ret_5m_pct', 'ret_1h_pct', 'change_24h_pct', 'volume_24h_usd_m', 'funding_apr_pct']));
+
+    let v;
+    if (this.brain.enabled) {
+      if (this.newsInFlight >= 5) return; // burst protection
+      this.newsInFlight++;
+      try { v = await this.brain.classifyNews(item, candidates); }
+      catch (e) { log('news', `classification failed: ${e.message}`, 'warn'); return; }
+      finally { this.newsInFlight--; }
+    } else if (this.cfg.news.tradeWithoutAI) v = keywordClassify(item);
+    else return;
+
+    item.verdict = v.tradeable ? `${v.direction} ${v.coin} conf ${v.confidence} impact ${v.impact}: ${v.summary}` : `not tradeable${v.summary ? `: ${v.summary}` : ''}`;
+    if (!v.tradeable) return;
+    const coin = this.market.resolve(v.coin);
+    const score = round(v.confidence * v.impact, 2);
+    this.journal.event('news', { source: item.source, text: item.text.slice(0, 300), url: item.url, ageSec: item.ageSec, verdict: v, score });
+    log('news', `[${item.source}] ${item.text.slice(0, 110)} → ${v.direction} ${v.coin} (score ${score}, ${v.ms ?? 0}ms)`);
+    if (!coin || !names.includes(coin) || score < this.cfg.news.minScore) return;
+    if (Date.now() - item.ts > this.cfg.news.maxAgeSec * 1500) return;
+    if (!(await this.market.ensureCoin(coin))) return;
+
+    const stopPct = clamp(3 * this.market.atrPct(coin, '5m', 0.4), 0.6, 3);
+    await this.handleSignal({
+      ts: Date.now(), coin, side: v.direction, strategy: 'news', strength: clamp(score, 0, 1), stopPct, tpPct: stopPct * 2.5,
+      maxHoldMs: v.horizonMin * 60e3, reason: `${item.source}: ${v.summary || item.text.slice(0, 120)}`, fast: true, priority: 9, ttlMs: 45e3,
+    });
+  }
+
+  // ------------------------------------------------------------------ signal → decision → order
+  decision(sig, action, detail) {
+    this.decisions.unshift({ ts: Date.now(), coin: sig.coin, side: sig.side, strategy: sig.strategy, action, detail });
+    if (this.decisions.length > 80) this.decisions.pop();
+  }
+
+  precheck(sig) {
+    if (this.cfg.universe.exclude.includes(sig.coin)) return 'coin excluded';
+    if (this.pool.get(sig.strategy)?.status !== 'active') return 'strategy not active';
+    if (Date.now() - sig.ts > (sig.ttlMs ?? 120e3)) return 'signal went stale';
+    if (this.state.meta[sig.coin]) return 'already in position';
+    return this.risk.blocked(this.state, sig.coin, Object.keys(this.state.meta).length);
+  }
+
+  async handleSignal(sig) {
+    const key = `${sig.strategy}:${sig.coin}:${sig.side}`;
+    if (Date.now() - (this.seenSignals.get(key) || 0) < 180e3) return;
+    this.seenSignals.set(key, Date.now());
+
+    // An opposing signal with conviction closes the existing position instead of opening a new one.
+    const held = this.state.meta[sig.coin];
+    if (held && held.side !== sig.side && sig.strength >= this.cfg.risk.reverseStrength) {
+      this.decision(sig, 'reversal', `closing ${held.side} opened by ${held.strategy}`);
+      return this.enqueue(() => this.closePosition(sig.coin, `reversal:${sig.strategy}`), sig.priority ?? 1);
+    }
+    let block = this.precheck(sig);
+    if (block) return this.decision(sig, 'blocked', block);
+
+    const asset = this.market.assets.get(sig.coin);
+    const weight = this.pool.weight(sig.strategy);
+    const d = { sizeMult: weight * (0.6 + 0.8 * sig.strength), leverage: sig.leverage ?? this.cfg.risk.maxLeverage, stopPct: sig.stopPct, tpPct: sig.tpPct, note: '' };
+
+    if (this.cfg.ai.approveTrades && !sig.fast && this.brain.enabled) {
+      try {
+        const ai = await this.brain.decide(this.context(sig, asset, d));
+        if (!ai.open || ai.confidence < this.cfg.ai.minConfidence) {
+          log('ai', `veto ${sig.strategy} ${sig.side} ${sig.coin} (conf ${ai.confidence}): ${ai.reason}`);
+          this.journal.event('veto', { coin: sig.coin, side: sig.side, strategy: sig.strategy, confidence: ai.confidence, reason: ai.reason, price: this.market.price(sig.coin) });
+          return this.decision(sig, 'vetoed', ai.reason);
+        }
+        d.sizeMult = weight * ai.sizeMult;
+        if (ai.leverage) d.leverage = ai.leverage;
+        if (ai.stopPct) d.stopPct = clamp(ai.stopPct, sig.stopPct * 0.5, sig.stopPct * 2.5);
+        if (ai.tpPct) d.tpPct = clamp(ai.tpPct, d.stopPct * 0.8, d.stopPct * 8);
+        d.note = `conf ${ai.confidence}: ${ai.reason}`;
+      } catch (e) { log('ai', `decision call failed (${e.message}) — using the strategy's own parameters`, 'warn'); }
+    }
+
+    return this.enqueue(async () => {
+      block = this.precheck(sig);
+      if (block) return this.decision(sig, 'blocked', block);
+      const px = this.market.price(sig.coin);
+      const equity = await this.exchange.equity();
+      let openNotional = 0;
+      for (const p of this.exchange.positions().values()) openNotional += p.size * (this.market.price(p.coin) || p.entry);
+      const plan = this.risk.plan({ equity, asset, px, side: sig.side, stopPct: d.stopPct, tpPct: d.tpPct, leverage: d.leverage, sizeMult: d.sizeMult, openNotional });
+      if (!plan.ok) return this.decision(sig, 'rejected', plan.reason);
+
+      let fill;
+      try { fill = await this.exchange.open({ coin: sig.coin, side: sig.side, size: plan.size, leverage: plan.leverage, stopPx: plan.stopPx, tpPx: plan.tpPx, asset }); }
+      catch (e) { log('trade', `open ${sig.coin} failed: ${e.message}`, 'error'); return this.decision(sig, 'rejected', e.message); }
+
+      // Re-anchor stop / target to the real fill price.
+      const dir = sig.side === 'long' ? 1 : -1;
+      const stop = fill.px * (1 - (dir * plan.stopPct) / 100), tp = fill.px * (1 + (dir * plan.tpPct) / 100);
+      if (this.mode === 'paper') { await this.exchange.setStop(sig.coin, stop); await this.exchange.setTp(sig.coin, tp); }
+      const riskUsd = fill.size * fill.px * (plan.stopPct / 100);
+      const tradeId = this.journal.openTrade({ mode: this.mode, coin: sig.coin, side: sig.side, strategy: sig.strategy, entry: fill.px, size: fill.size, leverage: plan.leverage, stop, tp, riskUsd, reason: sig.reason, ai: d.note });
+      this.state.meta[sig.coin] = {
+        tradeId, coin: sig.coin, side: sig.side, strategy: sig.strategy, entry: fill.px, size: fill.size, leverage: plan.leverage,
+        stopPct: plan.stopPct, stop: this.mode === 'paper' ? stop : plan.stopPx, tp: this.mode === 'paper' ? tp : plan.tpPx, riskUsd,
+        openedAt: Date.now(), maxHoldMs: sig.maxHoldMs ?? 12 * 3600e3, sourceWallet: sig.sourceWallet ?? null, peakR: 0, nowR: 0, reason: sig.reason, ai: d.note,
+      };
+      this.save();
+      this.decision(sig, 'opened', `${plan.leverage}x, $${Math.round(fill.size * fill.px)} notional, risk $${riskUsd.toFixed(2)}`);
+      log('trade', `OPEN ${sig.side.toUpperCase()} ${sig.coin} @ ${fmtPx(fill.px)} · ${plan.leverage}x · $${Math.round(fill.size * fill.px)} notional · stop ${plan.stopPct.toFixed(2)}% · target ${plan.tpPct.toFixed(2)}% · risk $${riskUsd.toFixed(2)} · ${sig.strategy}${sig.confluence?.length ? ` (+${sig.confluence.join(', ')})` : ''}${d.note ? ` · AI ${d.note}` : ''}`);
+    }, sig.priority ?? 1);
+  }
+
+  /** Everything the decision model gets to see about one candidate trade. */
+  context(sig, asset, d) {
+    const s = this.pool.get(sig.strategy);
+    const bt = s?.backtest;
+    const dayPnl = this.state.dayStartEquity ? round((this.equityNow / this.state.dayStartEquity - 1) * 100, 2) : 0;
+    return {
+      candidate: {
+        coin: sig.coin, side: sig.side, strategy: sig.strategy, signal: sig.reason, signal_strength: round(sig.strength, 2),
+        other_strategies_agreeing: sig.confluence?.length ? sig.confluence : undefined,
+        proposed: { stop_pct: round(d.stopPct, 2), tp_pct: round(d.tpPct, 2), leverage: Math.min(d.leverage, asset.maxLeverage, this.cfg.risk.maxLeverage) },
+        strategy_record: { live_trades: s?.live.trades ?? 0, live_sum_R: s?.live.sumR ?? 0, last_results_R: s?.live.recent.slice(-8), backtest: bt ? { trades: bt.all.n, avgR: bt.all.avgR, win_pct: bt.all.winRate, out_of_sample_avgR: bt.oos.avgR } : undefined },
+      },
+      market: this.market.snapshot(sig.coin),
+      btc: sig.coin === 'BTC' ? undefined : pick(this.market.snapshot('BTC'), ['ret_15m_pct', 'ret_1h_pct', 'ret_4h_pct', 'change_24h_pct', 'trend_1h_pct', 'rsi14_1h']),
+      tracked_top_accounts: { ...this.wallets.positioning(sig.coin), recent_moves: this.wallets.events.filter(e => e.coin === sig.coin).slice(0, 5).map(e => ({ min_ago: Math.round((Date.now() - e.ts) / 60e3), action: e.action, side: e.side, usd_k: Math.round(e.deltaUsd / 1e3), account_pct: e.accountPct })) },
+      recent_news: this.news.context(sig.coin),
+      account: {
+        equity: round(this.equityNow, 2), day_pnl_pct: dayPnl, open_positions: Object.values(this.state.meta).map(m => ({ coin: m.coin, side: m.side, strategy: m.strategy, open_R: round(m.nowR ?? 0, 2) })),
+        max_open_positions: this.cfg.risk.maxOpenPositions,
+      },
+      hard_limits: { max_leverage: Math.min(asset.maxLeverage, this.cfg.risk.maxLeverage), stop_pct_range: [this.cfg.risk.minStopPct, this.cfg.risk.maxStopPct], risk_per_trade_pct_of_equity: this.cfg.risk.riskPerTradePct },
+    };
+  }
+
+  // ------------------------------------------------------------------ closing
+  async closePosition(coin, reason) {
+    if (!this.state.meta[coin]) return;
+    try { const res = await this.exchange.close(coin, reason); if (res) this.onClosed(res); }
+    catch (e) { log('trade', `close ${coin} failed: ${e.message}`, 'error'); }
+  }
+
+  onClosed(c) {
+    const m = this.state.meta[c.coin];
+    if (!m) return;
+    const r = m.riskUsd > 0 ? c.pnl / m.riskUsd : 0;
+    this.journal.closeTrade(m.tradeId, { exit: c.px, pnl: c.pnl, r, fee: c.fee, reason: c.reason });
+    this.pool.record(m.strategy, r, c.pnl);
+    delete this.state.meta[c.coin];
+    const pause = this.risk.onClose(this.state, c.coin, c.pnl);
+    this.save();
+    log('trade', `CLOSE ${m.side.toUpperCase()} ${c.coin} @ ${fmtPx(c.px)} · ${c.pnl >= 0 ? '+' : '−'}$${Math.abs(c.pnl).toFixed(2)} (${r >= 0 ? '+' : ''}${r.toFixed(2)}R) · ${c.reason} · ${m.strategy}`, c.reason === 'liquidation' ? 'error' : 'info');
+    if (pause) log('risk', pause, 'warn');
+  }
+
+  async flatten(reason) {
+    for (const coin of Object.keys(this.state.meta)) await this.closePosition(coin, reason);
+  }
+
+  // ------------------------------------------------------------------ periodic work
+  async minute() {
+    await this.market.refreshMeta().catch(e => log('market', `meta refresh: ${e.message}`, 'warn'));
+    this.exchange.applyFunding();
+    this.equityNow = await this.exchange.equity();
+    this.journal.addEquity(this.mode, this.equityNow);
+    const trip = this.risk.update(this.state, this.equityNow);
+    if (trip) {
+      log('risk', `CIRCUIT BREAKER: ${trip.reason}${trip.flatten ? ' — closing all positions and halting. Resume from the dashboard.' : ' — no new entries until tomorrow (UTC).'}`, 'error');
+      if (trip.flatten) await this.enqueue(() => this.flatten('max_drawdown'), 10);
+    }
+    this.save();
+  }
+
+  async review() {
+    const metas = Object.values(this.state.meta);
+    if (!metas.length || !this.brain.enabled) return;
+    const ctx = {
+      positions: metas.map(m => ({
+        coin: m.coin, side: m.side, strategy: m.strategy, entry_reason: m.reason, entry: m.entry, price: this.market.price(m.coin), stop: round(m.stop, 6), target: round(m.tp, 6),
+        open_R: round(m.nowR ?? 0, 2), peak_R: round(m.peakR ?? 0, 2), held_min: Math.round((Date.now() - m.openedAt) / 60e3), max_hold_min: Math.round(m.maxHoldMs / 60e3),
+        market: this.market.snapshot(m.coin), tracked_top_accounts: this.wallets.positioning(m.coin), recent_news: this.news.context(m.coin, 30, 4),
+      })),
+    };
+    let acts;
+    try { acts = await this.brain.review(ctx); } catch (e) { return log('ai', `position review failed: ${e.message}`, 'warn'); }
+    for (const a of acts) {
+      const m = this.state.meta[a.coin];
+      if (!m || a.action === 'hold') continue;
+      if (a.action === 'close') { log('ai', `review: close ${a.coin} — ${a.reason}`); await this.enqueue(() => this.closePosition(a.coin, 'ai_review'), 6); continue; }
+      const dir = m.side === 'long' ? 1 : -1, px = this.market.price(a.coin);
+      if (a.newStop && dir * (a.newStop - m.stop) > 0 && dir * (px - a.newStop) > px * 0.001) {
+        await this.enqueue(async () => {
+          if (!this.state.meta[a.coin]) return;
+          try { await this.exchange.setStop(a.coin, a.newStop); m.stop = a.newStop; this.save(); log('ai', `review: ${a.coin} stop → ${fmtPx(a.newStop)} — ${a.reason}`); }
+          catch (e) { log('trade', `${a.coin} stop update failed: ${e.message}`, 'warn'); }
+        }, 6);
+      }
+    }
+  }
+
+  async evolveNow() {
+    if (this.evolving) return;
+    this.evolving = true;
+    try {
+      // Refresh the universe first so research runs on what is liquid now.
+      const fresh = this.market.pickUniverse();
+      for (const c of fresh) if (!this.market.universe.includes(c)) { try { this.market.candles.delete(`${c}:5m`); await this.market.track(c); } catch (e) { log('market', `track ${c}: ${e.message}`, 'warn'); } }
+      this.market.universe = fresh.filter(c => ['5m', '15m', '1h'].every(tf => this.market.has(c, tf)));
+      this.market.saveAllCaches();
+      this.pool.lastEvolvedAt = Date.now();
+      await evolve({ pool: this.pool, market: this.market, brain: this.brain, cfg: this.cfg, journal: this.journal });
+      await reflect({ pool: this.pool, brain: this.brain, journal: this.journal, mode: this.mode });
+    } finally { this.evolving = false; }
+  }
+
+  status() {
+    const st = this.journal.stats(this.mode).total;
+    const day = this.state.dayStartEquity ? (this.equityNow / this.state.dayStartEquity - 1) * 100 : 0;
+    const pos = Object.values(this.state.meta).map(m => `${m.coin} ${m.side} ${(m.nowR ?? 0) >= 0 ? '+' : ''}${(m.nowR ?? 0).toFixed(1)}R`).join(', ') || 'none';
+    log('status', `equity $${this.equityNow.toFixed(2)} (day ${day >= 0 ? '+' : ''}${day.toFixed(2)}%) · positions: ${pos} · closed trades ${st.n} (${st.wins ?? 0} wins, ${st.pnl >= 0 ? '+' : ''}$${st.pnl}) · news seen ${this.news.stats.received} · whales ${this.wallets.state.size}/${this.wallets.wallets.length} · AI $${this.llm.usage.usd.toFixed(3)} today`);
+  }
+
+  // ------------------------------------------------------------------ dashboard
+  snapshot() {
+    const now = Date.now(), cfg = this.cfg;
+    const ex = this.exchange?.positions();
+    let openNotional = 0, marginUsed = 0, openRisk = 0;
+    const positions = Object.values(this.state.meta).map(m => {
+      const px = this.market.price(m.coin) || m.entry, dir = m.side === 'long' ? 1 : -1;
+      const notional = m.size * px, margin = (m.size * m.entry) / m.leverage;
+      openNotional += notional; marginUsed += margin;
+      openRisk += Math.max(0, dir * (m.entry - m.stop) * m.size);
+      return {
+        coin: m.coin, side: m.side, strategy: m.strategy, leverage: m.leverage, entry: m.entry, price: px, stop: m.stop, tp: m.tp, liq: ex?.get(m.coin)?.liqPx ?? null,
+        size: m.size, notional: round(notional, 0), margin: round(margin, 2), pnl: round(dir * (px - m.entry) * m.size, 2), r: round(m.nowR ?? 0, 2), peakR: round(m.peakR ?? 0, 2),
+        riskUsd: round(m.riskUsd, 2), stopPct: round(m.stopPct, 2), openedAt: m.openedAt, maxHoldMs: m.maxHoldMs, reason: m.reason, ai: m.ai, sourceWallet: m.sourceWallet,
+      };
+    });
+    const eq = this.equityNow;
+    return {
+      mode: this.mode, startedAt: this.startedAt, now, ready: this.ready,
+      equity: round(eq, 2), dayStartEquity: round(this.state.dayStartEquity, 2), peakEquity: round(this.state.peakEquity, 2), startingEquity: this.mode === 'paper' ? cfg.paper.startingEquity : null,
+      halted: this.state.halted, dayHalted: this.state.dayHalted, manualPause: this.state.manualPause, pausedUntil: this.state.pausedUntil > now ? this.state.pausedUntil : 0,
+      doing: {
+        queue: this.jobs.length, working: this.working, evolving: !!this.evolving, aiBusy: this.llm.inFlight, newsInFlight: this.newsInFlight,
+        nextBarAt: this.nextBarAt, lastScan: this.lastScan, lastTickAt: this.lastTick || 0,
+        nextReviewAt: this.sched.review?.next ?? 0, nextAccountingAt: this.sched.accounting?.next ?? 0,
+        nextEvolveAt: cfg.evolution.enabled && this.pool.lastEvolvedAt ? this.pool.lastEvolvedAt + cfg.evolution.everyHours * 3600e3 : 0,
+      },
+      health: {
+        exchange: { up: this.ws.ws?.readyState === 1, lastMsgAt: this.ws.lastMsg, subs: this.ws.subs.size, testnet: this.mode === 'testnet' },
+        news: { enabled: cfg.news.enabled, pushUp: !!this.news.toaUp, received: this.news.stats.received, lastItemAt: this.news.lastItemAt, channels: this.news.stats.sources, sources: this.news.health },
+        wallets: { enabled: cfg.wallets.enabled, following: this.wallets.wallets.length, loaded: this.wallets.state.size, lastPollAt: Math.max(0, ...[...this.wallets.state.values()].map(v => v.at || 0)) },
+      },
+      ai: {
+        enabled: this.llm.hasKey, usdToday: this.llm.usage.usd, callsToday: this.llm.usage.calls, usdTotal: this.llm.usage.totalUsd || 0, callsTotal: this.llm.usage.totalCalls || 0, budget: cfg.ai.dailyBudgetUsd,
+        failures: this.llm.failures, models: pick(cfg.ai, ['fastModel', 'decisionModel', 'evolutionModel']), settings: pick(cfg.ai, ['minConfidence', 'approveTrades', 'reviewMinutes']), calls: this.llm.calls.slice(0, 50),
+      },
+      risk: {
+        limits: cfg.risk, lossStreak: this.state.lossStreak || 0, openNotional: round(openNotional, 0), marginUsed: round(marginUsed, 2), openRisk: round(openRisk, 2),
+        cooldowns: Object.entries(this.state.cooldowns || {}).filter(([, t]) => t > now).map(([coin, until]) => ({ coin, until })),
+      },
+      positions,
+      stats: this.journal.stats(this.mode),
+      trades: this.journal.closedTrades(this.mode, 80),
+      strategies: this.pool.items.filter(s => s.status !== 'retired').map(s => ({
+        id: s.id, kind: s.kind, status: s.status, origin: s.origin, parent: s.parent ?? null, generation: s.generation ?? null, createdAt: s.createdAt, timeframe: s.timeframe, description: s.description,
+        rules: s.kind === 'rule' ? pick(s, ['long', 'short', 'stopAtr', 'tpAtr', 'maxHoldBars', 'leverage']) : null, weight: this.pool.weight(s.id), live: s.live,
+        backtest: s.backtest ? { days: s.backtest.days, n: s.backtest.all.n, avgR: s.backtest.all.avgR, sumR: s.backtest.all.sumR, win: s.backtest.all.winRate, maxDdR: s.backtest.all.maxDdR, isAvgR: s.backtest.is.avgR, oosAvgR: s.backtest.oos.avgR, robust: robust(s.backtest) } : null,
+      })),
+      retired: this.pool.items.filter(s => s.status === 'retired').slice(-12).reverse().map(s => ({ id: s.id, why: s.retiredWhy, at: s.retiredAt, live: s.live })),
+      generation: this.pool.generation, lastEvolvedAt: this.pool.lastEvolvedAt, evolution: this.pool.history.slice(-8).reverse(), lessons: this.pool.lessons, evolutionCfg: cfg.evolution,
+      decisions: this.decisions.slice(0, 80),
+      news: this.news.recent.slice(0, 60).map(n => ({ ts: n.ts, source: n.source, channel: n.channel, text: n.text.slice(0, 320), url: n.url, coins: n.coins, macro: n.macro, fresh: n.fresh, ageSec: n.ageSec, verdict: n.verdict })),
+      newsCfg: pick(cfg.news, ['maxAgeSec', 'minScore', 'tradeWithoutAI']),
+      whales: {
+        following: this.wallets.wallets.length, events: this.wallets.events.slice(0, 60), book: this.wallets.book(14), cfg: pick(cfg.wallets, ['minNotionalUsd', 'minAccountPct', 'copyExits', 'pollSeconds']),
+        top: this.wallets.wallets.map(w => {
+          const st = this.wallets.state.get(w.address);
+          return {
+            address: w.address, label: w.label, score: w.score, accountValue: Math.round(st?.accountValue || w.accountValue || 0), monthRoi: w.monthRoi ?? null, weekRoi: w.weekRoi ?? null, monthPnl: w.monthPnl ?? null, polledAt: st?.at ?? 0,
+            positions: st ? [...st.positions].map(([coin, p]) => ({ coin, side: p.szi > 0 ? 'long' : 'short', usd: Math.round(p.usd), lev: p.lev, upnl: Math.round(p.upnl || 0) })).filter(p => p.usd >= 1).sort((a, b) => b.usd - a.usd).slice(0, 8) : [],
+          };
+        }),
+      },
+      universe: this.market.universe.map(c => {
+        const m = pick(this.market.snapshot(c), ['coin', 'price', 'max_leverage', 'change_24h_pct', 'ret_5m_pct', 'ret_1h_pct', 'ret_4h_pct', 'rsi14_1h', 'atr_5m_pct', 'trend_1h_pct', 'funding_apr_pct', 'open_interest_usd_m', 'volume_24h_usd_m']);
+        if (!m) return null;
+        const w = this.wallets.positioning(c);
+        return { ...m, whalesLong: w.longs, whalesShort: w.shorts, spark: (this.market.candles.get(`${c}:5m`) || []).slice(-60).map(b => b.c) };
+      }).filter(Boolean),
+      regime: this.ready ? this.market.regime() : null,
+      settings: { universe: cfg.universe, paper: this.mode === 'paper' ? cfg.paper : undefined },
+      logs: logBuffer.slice(-400),
+    };
+  }
+
+  /** Equity history for the dashboard chart, thinned to at most ~500 points. */
+  equityHistory(hours) {
+    const rows = this.journal.equitySince(this.mode, hours > 0 ? Date.now() - hours * 3600e3 : 0);
+    const step = Math.ceil(rows.length / 500);
+    const out = step > 1 ? rows.filter((_, i) => i % step === 0 || i === rows.length - 1) : rows;
+    return out.map(r => ({ ts: r.ts, equity: round(r.equity, 2) }));
+  }
+
+  /** Dashboard buttons. */
+  async command(cmd, arg) {
+    if (cmd === 'pause') { this.state.manualPause = true; log('engine', 'entries paused from dashboard', 'warn'); }
+    else if (cmd === 'resume') { this.state.manualPause = false; this.state.pausedUntil = 0; this.state.dayHalted = false; if (this.state.halted) { this.state.halted = null; this.state.peakEquity = this.equityNow; } log('engine', 'entries resumed from dashboard'); }
+    else if (cmd === 'flatten') { log('engine', 'closing all positions (dashboard)', 'warn'); await this.enqueue(() => this.flatten('manual'), 10); }
+    else if (cmd === 'close') { if (!this.state.meta[arg]) return false; log('engine', `closing ${arg} (dashboard)`, 'warn'); await this.enqueue(() => this.closePosition(arg, 'manual'), 10); }
+    else if (cmd === 'evolve') { this.evolveNow().catch(e => log('evolve', e.message, 'error')); }
+    else return false;
+    this.save();
+    return true;
+  }
+}
+
+function fmtPx(p) { return p >= 1000 ? p.toFixed(1) : p >= 1 ? p.toFixed(3) : p.toPrecision(4); }

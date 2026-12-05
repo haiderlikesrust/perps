@@ -1,0 +1,51 @@
+import { DatabaseSync } from 'node:sqlite';
+import path from 'node:path';
+import { DATA_DIR } from './util.js';
+
+/** SQLite record of everything the bot does: trades, equity curve and a generic event log. */
+export class Journal {
+  constructor(file = path.join(DATA_DIR, 'journal.db')) {
+    this.db = new DatabaseSync(file);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS trades (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, mode TEXT, coin TEXT, side TEXT, strategy TEXT,
+        opened_at INTEGER, entry REAL, size REAL, leverage INTEGER, stop REAL, tp REAL, risk_usd REAL,
+        reason TEXT, ai TEXT, closed_at INTEGER, exit REAL, pnl REAL, r REAL, fee REAL, exit_reason TEXT
+      );
+      CREATE TABLE IF NOT EXISTS equity (ts INTEGER PRIMARY KEY, mode TEXT, equity REAL);
+      CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, type TEXT, data TEXT);
+      CREATE INDEX IF NOT EXISTS events_type ON events(type, ts);
+    `);
+  }
+
+  openTrade(t) {
+    const r = this.db.prepare(`INSERT INTO trades (mode, coin, side, strategy, opened_at, entry, size, leverage, stop, tp, risk_usd, reason, ai)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(t.mode, t.coin, t.side, t.strategy, Date.now(), t.entry, t.size, t.leverage, t.stop, t.tp, t.riskUsd, t.reason ?? '', t.ai ?? '');
+    return Number(r.lastInsertRowid);
+  }
+
+  closeTrade(id, { exit, pnl, r, fee, reason }) {
+    this.db.prepare('UPDATE trades SET closed_at=?, exit=?, pnl=?, r=?, fee=?, exit_reason=? WHERE id=?').run(Date.now(), exit, pnl, r, fee, reason, id);
+  }
+
+  trades(mode, limit = 50) { return this.db.prepare('SELECT * FROM trades WHERE mode=? ORDER BY id DESC LIMIT ?').all(mode, limit); }
+  closedTrades(mode, limit = 50) { return this.db.prepare('SELECT * FROM trades WHERE mode=? AND closed_at IS NOT NULL ORDER BY closed_at DESC LIMIT ?').all(mode, limit); }
+
+  stats(mode) {
+    const rows = this.db.prepare(`SELECT strategy, COUNT(*) n, SUM(pnl > 0) wins, ROUND(SUM(pnl), 2) pnl, ROUND(SUM(r), 2) sum_r, ROUND(AVG(r), 3) avg_r
+      FROM trades WHERE mode=? AND closed_at IS NOT NULL GROUP BY strategy ORDER BY pnl DESC`).all(mode);
+    const total = this.db.prepare('SELECT COUNT(*) n, SUM(pnl > 0) wins, ROUND(COALESCE(SUM(pnl),0), 2) pnl, ROUND(COALESCE(SUM(r),0), 2) sum_r, ROUND(COALESCE(SUM(fee),0), 2) fees FROM trades WHERE mode=? AND closed_at IS NOT NULL').get(mode);
+    return { total, byStrategy: rows };
+  }
+
+  addEquity(mode, equity) { this.db.prepare('INSERT OR REPLACE INTO equity (ts, mode, equity) VALUES (?,?,?)').run(Date.now(), mode, equity); }
+  equityCurve(mode, limit = 720) { return this.db.prepare('SELECT ts, equity FROM (SELECT ts, equity FROM equity WHERE mode=? ORDER BY ts DESC LIMIT ?) ORDER BY ts').all(mode, limit); }
+
+  equitySince(mode, since = 0) { return this.db.prepare('SELECT ts, equity FROM equity WHERE mode=? AND ts>=? ORDER BY ts').all(mode, since); }
+
+  event(type, data) { this.db.prepare('INSERT INTO events (ts, type, data) VALUES (?,?,?)').run(Date.now(), type, JSON.stringify(data)); }
+  events(type, limit = 30) {
+    return this.db.prepare('SELECT ts, data FROM events WHERE type=? ORDER BY id DESC LIMIT ?').all(type, limit).map(r => ({ ts: r.ts, ...JSON.parse(r.data) }));
+  }
+}

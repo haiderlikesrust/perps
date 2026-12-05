@@ -1,0 +1,21 @@
+{
+  "name": "aiperps",
+  "version": "0.1.0",
+  "description": "AI-driven Hyperliquid perps bot: evolving strategies, whale tracking, real-time news, OpenRouter LLMs",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node src/main.js",
+    "backtest": "node src/main.js backtest",
+    "evolve": "node src/main.js evolve",
+    "status": "node src/main.js status",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "@nktkas/hyperliquid": "^0.33.3",
+    "viem": "^2.58.10"
+  }
+}
