@@ -1,0 +1,127 @@
+import { log, readJson, writeJson } from './util.js';
+
+const FILE = 'settings.json';
+
+// Everything that may be changed from the dashboard, with the range it is allowed to take.
+// Anything not listed here — the trading mode above all — can only be changed in config.js on the machine itself.
+const N = (key, label, min, max, step, unit, help) => ({ key, label, type: 'number', min, max, step, unit, help });
+const B = (key, label, help) => ({ key, label, type: 'bool', help });
+const E = (key, label, options, help) => ({ key, label, type: 'enum', options, help });
+
+export const SPEC = [
+  { group: 'Risk per trade', items: [
+    N('risk.riskPerTradePct', 'Risk per trade', 0.1, 10, 0.1, '% of equity', 'Lost if the stop is hit. The single most important number.'),
+    N('risk.maxLeverage', 'Max leverage', 1, 50, 1, 'x', 'Also capped by each coin\'s own limit.'),
+    N('risk.maxMarginPerTradePct', 'Max margin per trade', 5, 100, 1, '% of equity'),
+    N('risk.minStopPct', 'Tightest stop', 0.1, 2, 0.05, '%'),
+    N('risk.maxStopPct', 'Widest stop', 1, 15, 0.5, '%'),
+  ] },
+  { group: 'Exposure', items: [
+    N('risk.maxOpenPositions', 'Max open positions', 1, 12, 1, '', 'Resting entry orders count.'),
+    N('risk.maxSameSidePositions', 'Max same direction', 1, 12, 1, '', 'Longs (or shorts) at once.'),
+    N('risk.maxNetExposureX', 'Max net exposure', 1, 50, 0.5, '× equity', 'Long minus short notional.'),
+    N('risk.maxTotalNotionalX', 'Max total exposure', 1, 50, 0.5, '× equity'),
+    N('risk.coinCooldownMin', 'Coin cooldown', 0, 240, 5, 'min', 'No re-entry on a coin after closing it.'),
+  ] },
+  { group: 'Stops and circuit breakers', items: [
+    N('risk.breakevenAtR', 'Move stop to entry at', 0.3, 5, 0.1, 'R'),
+    N('risk.trailStartR', 'Start trailing at', 0.5, 10, 0.1, 'R'),
+    N('risk.trailDistR', 'Trail distance', 0.3, 5, 0.1, 'R'),
+    N('risk.dailyLossLimitPct', 'Daily loss limit', 1, 50, 1, '%', 'No new trades for the rest of the UTC day.'),
+    N('risk.maxDrawdownPct', 'Max drawdown', 5, 90, 1, '%', 'From the equity peak: closes everything and halts.'),
+    N('risk.reverseStrength', 'Reversal strength', 0.3, 1, 0.05, '', 'An opposite signal this strong closes a position.'),
+  ] },
+  { group: 'Order entry', items: [
+    E('entry.mode', 'Entry orders', ['limit', 'market'], 'Limit = resting order, a third of the fee, may not fill. News always uses market.'),
+    N('entry.timeoutSec', 'Whale-copy limit wait', 15, 600, 5, 's', 'Rule strategies wait one bar of their timeframe.'),
+    E('entry.onTimeout', 'If a limit does not fill', ['cancel', 'market'], 'Market = chase it (backtests assume cancel).'),
+  ] },
+  { group: 'AI', items: [
+    N('ai.dailyBudgetUsd', 'Daily AI budget', 0, 100, 0.5, '$', 'Past this the bot runs on rules until tomorrow (UTC).'),
+    B('ai.approveTrades', 'AI approves trades', 'Off = rule signals trade without asking.'),
+    N('ai.minConfidence', 'Min AI confidence', 0.3, 0.95, 0.05, ''),
+    N('ai.reviewMinutes', 'Position review every', 0, 120, 1, 'min', '0 = off.'),
+  ] },
+  { group: 'News', items: [
+    N('news.minScore', 'Min news score', 0.2, 1, 0.05, '', 'Confidence × impact needed to trade.'),
+    N('news.maxAgeSec', 'Max news age', 10, 600, 10, 's'),
+    B('news.tradeWithoutAI', 'Trade news without AI', 'Keyword matching only — weak.'),
+  ] },
+  { group: 'Whale copying', items: [
+    N('wallets.minNotionalUsd', 'Min move size', 1000, 5e6, 1000, '$'),
+    N('wallets.minAccountPct', 'Min share of their account', 0.5, 50, 0.5, '%'),
+    B('wallets.copyExits', 'Follow them out', 'Close our copy when the account closes.'),
+    N('wallets.copyScore.minTrades', 'Paper copies before judging', 3, 40, 1, ''),
+    N('wallets.copyScore.minAvgR', 'Min paper result to copy', -0.5, 0.5, 0.01, 'R avg'),
+  ] },
+  { group: 'Strategies', items: [
+    B('evolution.forward.enabled', 'Require paper track record', 'A strategy must win on live prices before it gets real money.'),
+    N('evolution.forward.minTrades', 'Paper trades needed', 5, 60, 1, ''),
+    N('evolution.forward.minAvgR', 'Min paper result', -0.1, 0.5, 0.01, 'R avg'),
+    N('evolution.forward.unprovenSizeMult', 'Size while unproven', 0.2, 1, 0.05, '×'),
+    N('evolution.maxActive', 'Max live strategies', 1, 16, 1, ''),
+    N('evolution.minActive', 'Min live strategies', 0, 8, 1, '', 'Filled with unproven ones if needed.'),
+    N('evolution.everyHours', 'Research round every', 1, 48, 1, 'h'),
+  ] },
+];
+
+const ITEMS = new Map(SPEC.flatMap(g => g.items).map(i => [i.key, i]));
+const get = (o, key) => key.split('.').reduce((x, k) => x?.[k], o);
+const set = (o, key, v) => { const ks = key.split('.'); const last = ks.pop(); ks.reduce((x, k) => (x[k] ??= {}), o)[last] = v; };
+
+/** Check one value against its spec. Returns { ok, value } or { ok: false, error }. */
+export function validate(key, raw) {
+  const it = ITEMS.get(key);
+  if (!it) return { ok: false, error: `${key} cannot be changed here` };
+  if (it.type === 'bool') return typeof raw === 'boolean' ? { ok: true, value: raw } : { ok: false, error: `${it.label}: must be on or off` };
+  if (it.type === 'enum') return it.options.includes(raw) ? { ok: true, value: raw } : { ok: false, error: `${it.label}: must be one of ${it.options.join(', ')}` };
+  const v = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
+  if (!Number.isFinite(v)) return { ok: false, error: `${it.label}: not a number` };
+  if (v < it.min || v > it.max) return { ok: false, error: `${it.label}: must be between ${it.min} and ${it.max}` };
+  return { ok: true, value: Number.isInteger(it.step) ? Math.round(v) : v };
+}
+
+let defaults = null; // config.js values, remembered before any override is applied
+
+/** At startup: layer the saved dashboard changes over config.js. Invalid or outdated entries are ignored. */
+export function applyOverrides(cfg) {
+  defaults = Object.fromEntries([...ITEMS.keys()].map(k => [k, get(cfg, k)]));
+  const saved = readJson(FILE, {});
+  const applied = [];
+  for (const [k, raw] of Object.entries(saved)) {
+    const v = validate(k, raw);
+    if (v.ok && v.value !== get(cfg, k)) { set(cfg, k, v.value); applied.push(k); }
+  }
+  if (applied.length) log('settings', `${applied.length} setting(s) changed on the dashboard are in effect: ${applied.join(', ')}`);
+  return applied;
+}
+
+/** What the dashboard shows: every editable setting with its current value and the config.js default. */
+export function describe(cfg) {
+  return SPEC.map(g => ({ group: g.group, items: g.items.map(i => ({ ...i, value: get(cfg, i.key), default: defaults ? defaults[i.key] : get(cfg, i.key) })) }));
+}
+
+/**
+ * Apply changes from the dashboard: { key: value } to set, and/or a list of keys to put back to the config.js value.
+ * All-or-nothing: if any value is invalid, nothing changes. The config object is mutated in place, so the running
+ * bot uses the new values on its next decision.
+ */
+export function updateSettings(cfg, { changes = {}, reset = [] } = {}) {
+  if (!defaults) applyOverrides(cfg);
+  const next = {}, errors = [];
+  for (const [k, raw] of Object.entries(changes || {})) { const v = validate(k, raw); if (v.ok) next[k] = v.value; else errors.push(v.error); }
+  for (const k of Array.isArray(reset) ? reset : []) { if (ITEMS.has(k)) next[k] = defaults[k]; else errors.push(`${k} cannot be changed here`); }
+  const after = k => (k in next ? next[k] : get(cfg, k));
+  if (after('risk.minStopPct') >= after('risk.maxStopPct')) errors.push('Tightest stop must be smaller than the widest stop');
+  if (after('evolution.minActive') > after('evolution.maxActive')) errors.push('Min live strategies cannot exceed the max');
+  if (after('risk.maxSameSidePositions') > after('risk.maxOpenPositions')) next['risk.maxSameSidePositions'] = after('risk.maxOpenPositions');
+  if (errors.length) return { ok: false, errors, changed: [] };
+  const saved = readJson(FILE, {}), changed = [];
+  for (const [k, v] of Object.entries(next)) {
+    const was = get(cfg, k);
+    if (was !== v) { set(cfg, k, v); changed.push(k); log('settings', `${ITEMS.get(k).label}: ${was} → ${v} (dashboard)`, 'warn'); }
+    if (v === defaults[k]) delete saved[k]; else saved[k] = v;
+  }
+  writeJson(FILE, saved);
+  return { ok: true, errors: [], changed };
+}

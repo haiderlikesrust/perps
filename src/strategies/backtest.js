@@ -1,43 +1,61 @@
 import { WARMUP } from '../indicators.js';
 import { clamp, round } from '../util.js';
 import { signalAt } from './dsl.js';
+import { legCosts } from '../costs.js';
 
 /**
- * Event-driven backtest of one genome over many coins.
- * Entry at the next bar's open, stop checked before target inside a bar (pessimistic),
- * fees + slippage charged on both sides. Results are in R (multiples of the risk taken),
- * which is exactly how the live bot sizes trades.
+ * Event-driven backtest of one genome over many coins. Results are in R (multiples of the risk taken),
+ * which is exactly how the live bot sizes trades. It mirrors how the bot really enters:
+ *
+ *   limit mode   a resting order at the signal bar's close, filled only if the NEXT bar trades through that price
+ *                (otherwise the trade is missed, as it would be live). Maker fee, no slippage.
+ *   market mode  filled at the next bar's open. Taker fee + slippage.
+ *
+ * Exits: the stop is checked before the target inside a bar (pessimistic). A target is a resting order (maker fee);
+ * stops and time exits cross the spread (taker fee + slippage).
  *
  * series: Map coin -> feature arrays for the genome's timeframe.
+ * costs:  { entry, tp, stop } in % of notional (see costs.js); `costPct` is still accepted as one round-trip figure.
  */
-export function simulate(g, series, { costPct, minStopPct, maxStopPct }) {
+export function simulate(g, series, { costs, costPct, limit = false, minStopPct, maxStopPct }) {
+  const c = costs ?? { entry: (costPct ?? 0) / 2, tp: (costPct ?? 0) / 2, stop: (costPct ?? 0) / 2 };
   const trades = [];
+  let signals = 0;
   for (const [coin, f] of series) {
     let i = WARMUP;
     while (i < f.n - 1) {
       const s = signalAt(g, f, i);
       const atrp = f.atr_pct[i];
       if (!s || !(atrp > 0)) { i++; continue; }
-      const dir = s === 'long' ? 1 : -1;
-      const entry = f.open[i + 1];
+      signals++;
+      const dir = s === 'long' ? 1 : -1, e = i + 1;
+      let entry = f.open[e];
+      if (limit) {
+        entry = f.close[i];
+        // Only a trade through our price fills us: we are assumed to be last in the queue.
+        if (!(dir > 0 ? f.low[e] < entry : f.high[e] > entry)) { i++; continue; }
+      }
       const stopPct = clamp(g.stopAtr * atrp, minStopPct, maxStopPct);
       const tpPct = stopPct * (g.tpAtr / g.stopAtr);
       const stopPx = entry * (1 - (dir * stopPct) / 100), tpPx = entry * (1 + (dir * tpPct) / 100);
-      let exit = null, j = i + 1;
+      let exit = null, how = 'stop', j = e;
       for (; j < f.n; j++) {
         const hitStop = dir > 0 ? f.low[j] <= stopPx : f.high[j] >= stopPx;
-        const hitTp = dir > 0 ? f.high[j] >= tpPx : f.low[j] <= tpPx;
+        // On the bar a limit order fills we cannot know whether the high came before the fill, so only its close counts.
+        const hitTp = limit && j === e ? (dir > 0 ? f.close[j] >= tpPx : f.close[j] <= tpPx) : (dir > 0 ? f.high[j] >= tpPx : f.low[j] <= tpPx);
         if (hitStop) { exit = stopPx; break; }
-        if (hitTp) { exit = tpPx; break; }
+        if (hitTp) { exit = tpPx; how = 'tp'; break; }
         if (j - i >= g.maxHoldBars) { exit = f.close[j]; break; }
       }
       if (exit === null) break; // still open at the end of data
-      const retPct = dir * (exit / entry - 1) * 100 - costPct;
-      trades.push({ coin, t: f.t[i + 1], tExit: f.t[j], r: retPct / stopPct });
+      const retPct = dir * (exit / entry - 1) * 100 - c.entry - (how === 'tp' ? c.tp : c.stop);
+      trades.push({ coin, t: f.t[e], tExit: f.t[j], r: retPct / stopPct });
       i = j + 1;
     }
   }
-  return trades.sort((a, b) => a.tExit - b.tExit);
+  trades.sort((x, y) => x.tExit - y.tExit);
+  trades.signals = signals;
+  return trades;
 }
 
 export function metrics(trades) {
@@ -55,15 +73,16 @@ export function metrics(trades) {
 /**
  * Backtest with a time split: the first 60% of history is in-sample, the last 40% out-of-sample.
  * A genome only earns a live slot if it is profitable on BOTH — a cheap guard against curve-fitting.
+ * fillPct = share of signals that actually became trades (limit orders that never filled are missed trades).
  */
 export function backtest(g, series, cfg) {
-  const costPct = (2 * (cfg.paper.takerFeeBps + cfg.paper.slippageBps)) / 100;
-  const trades = simulate(g, series, { costPct, minStopPct: cfg.risk.minStopPct, maxStopPct: cfg.risk.maxStopPct });
+  const limit = cfg.entry?.mode === 'limit';
+  const trades = simulate(g, series, { costs: legCosts(cfg), limit, minStopPct: cfg.risk.minStopPct, maxStopPct: cfg.risk.maxStopPct });
   let t0 = Infinity, t1 = -Infinity;
   for (const f of series.values()) { if (f.n) { t0 = Math.min(t0, f.t[Math.min(WARMUP, f.n - 1)]); t1 = Math.max(t1, f.t[f.n - 1]); } }
   const split = t0 + (t1 - t0) * 0.6;
   return {
-    at: Date.now(), days: round((t1 - t0) / 864e5, 1),
+    at: Date.now(), days: round((t1 - t0) / 864e5, 1), entry: limit ? 'limit' : 'market', fillPct: trades.signals ? round((trades.length / trades.signals) * 100, 0) : null,
     all: metrics(trades), is: metrics(trades.filter(t => t.t < split)), oos: metrics(trades.filter(t => t.t >= split)),
   };
 }

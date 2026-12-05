@@ -29,6 +29,23 @@ export class Journal {
     this.db.prepare('UPDATE trades SET closed_at=?, exit=?, pnl=?, r=?, fee=?, exit_reason=? WHERE id=?').run(Date.now(), exit, pnl, r, fee, reason, id);
   }
 
+  trade(id) { return this.db.prepare('SELECT * FROM trades WHERE id=?').get(Number(id)) ?? null; }
+
+  /** Closed-trade results grouped four ways. Hours are UTC, by the time the trade was opened. */
+  breakdown(mode) {
+    const by = expr => this.db.prepare(`SELECT ${expr} k, COUNT(*) n, SUM(pnl > 0) wins, ROUND(SUM(pnl), 2) pnl, ROUND(SUM(r), 2) sum_r, ROUND(AVG(r), 3) avg_r
+      FROM trades WHERE mode=? AND closed_at IS NOT NULL GROUP BY k`).all(mode);
+    return {
+      coin: by('coin').sort((a, b) => b.pnl - a.pnl),
+      hour: by("CAST(strftime('%H', opened_at / 1000, 'unixepoch') AS INTEGER)").sort((a, b) => a.k - b.k),
+      exit: by('exit_reason').sort((a, b) => b.n - a.n),
+      side: by('side'),
+    };
+  }
+
+  /** Consistent copy of the whole database in one file (safe while the bot is running). */
+  backupTo(file) { this.db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`); }
+
   trades(mode, limit = 50) { return this.db.prepare('SELECT * FROM trades WHERE mode=? ORDER BY id DESC LIMIT ?').all(mode, limit); }
   closedTrades(mode, limit = 50) { return this.db.prepare('SELECT * FROM trades WHERE mode=? AND closed_at IS NOT NULL ORDER BY closed_at DESC LIMIT ?').all(mode, limit); }
 

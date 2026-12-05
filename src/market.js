@@ -22,6 +22,7 @@ export class Market {
     this.candles = new Map();  // "coin:tf" -> [{t,o,h,l,c,v}] oldest first (the last bar may still be forming)
     this.testnet = info.testnet;
     this.featCache = new Map();
+    this.bbo = new Map();      // coin -> { bid, ask, t } best bid / ask of tracked coins
     this.onMids = null;
   }
 
@@ -109,7 +110,10 @@ export class Market {
         this.saveCache(coin, tf);
       } catch (e) { this.candles.delete(key); throw e; }
       this.ws.subscribe({ type: 'candle', coin, interval: tf }, k => this.onCandle(k));
-      if (tf === BASE) this.ws.subscribe({ type: 'activeAssetCtx', coin }, d => this.onCtx(d));
+      if (tf === BASE) {
+        this.ws.subscribe({ type: 'activeAssetCtx', coin }, d => this.onCtx(d));
+        this.ws.subscribe({ type: 'bbo', coin }, d => { const [b, a] = d.bbo || []; if (b && a) this.bbo.set(d.coin, { bid: +b.px, ask: +a.px, t: Date.now() }); });
+      }
     }));
   }
 
@@ -169,6 +173,21 @@ export class Market {
   has(coin, tf = BASE) { return (this.candles.get(`${coin}:${tf}`)?.length ?? 0) > 0; }
 
   price(coin) { return this.mids[coin] ?? this.assets.get(coin)?.markPx ?? 0; }
+
+  /** Best bid / ask. live=false means no fresh order-book feed for this coin: bid and ask are then both the mid. */
+  quote(coin) {
+    const q = this.bbo.get(coin), mid = this.price(coin);
+    if (q && Date.now() - q.t < 5000 && q.bid > 0 && q.ask >= q.bid) return { bid: q.bid, ask: q.ask, mid: (q.bid + q.ask) / 2, live: true };
+    return { bid: mid, ask: mid, mid, live: false };
+  }
+
+  /** Has the market traded through a resting order at `px`? (Conservative: we are assumed last in the queue.) */
+  through(coin, side, px) {
+    const q = this.quote(coin);
+    if (!(q.mid > 0)) return false;
+    if (side === 'long') return q.live ? q.ask <= px : q.mid <= px * (1 - 5e-5);
+    return q.live ? q.bid >= px : q.mid >= px * (1 + 5e-5);
+  }
 
   /** Closed candles of a coin on a timeframe (5m, 15m or 1h). */
   closed(coin, tf = BASE) {

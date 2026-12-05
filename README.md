@@ -33,10 +33,11 @@ by Hyperliquid); later starts take seconds. Stop with `Ctrl+C`.
 The web UI shows everything the bot is doing, live:
 
 - **Overview** — equity, today's result, open positions, a "right now" panel (next scan, feeds, AI, order queue) and a live activity feed.
-- **Positions** — each position with its stop, entry, price and target on one bar, why it was opened, a close button, plus every closed trade.
-- **Strategies** — the pool with backtest and live results; click a row to read its rules. Evolution rounds and the AI's lessons.
-- **AI** — spend against the daily cap, every model call with its answer, and each approve / veto decision.
-- **News**, **Whales**, **Market**, **System** — headlines and AI verdicts, followed accounts and their positions, tracked markets, connection health, risk limits in use and the full log.
+- **Positions** — each position with its stop, entry, price and target on one bar, entry orders still waiting to fill, why each was opened, close / cancel buttons, and every closed trade. Click a trade to see it on a candle chart with its entry, stop, target and exit. Results are also broken down by hour of day, market, strategy and how the trade ended.
+- **Strategies** — the pool with backtest, paper-test and live results; click a row to read its rules. The paper trades behind those records, evolution rounds and the AI's lessons.
+- **AI** — spend against the daily cap, every model call with its answer, each approve / veto decision, and what the vetoed trades would have made.
+- **News**, **Whales**, **Market** — headlines and AI verdicts, followed accounts with their positions and what copying each one has earned on paper, tracked markets.
+- **System** — connection health, risk limits in use, the full log, backups, and a **Settings** form: risk limits, entry orders, AI budget, news, whale and strategy thresholds can be changed there and apply at once, without a restart. Changes are saved in `data/settings.json` and override `config.js`; every setting has a fixed allowed range. The trading mode (paper / testnet / live) can only be changed in `config.js`.
 
 It always requires the password in `DASHBOARD_PASSWORD`; without one it stays locked. Wrong guesses are rate-limited.
 By default it listens on this computer only (`127.0.0.1`).
@@ -60,8 +61,11 @@ evolve by random mutation instead of AI research.
 | --- | --- |
 | **Market data** | Websocket prices + 5m / 15m / 1h candles for the top perps by volume. |
 | **Rule strategies** | Small declarative "genomes" (indicator conditions + ATR stop/target) evaluated on every bar close. |
-| **Evolution** | Every few hours the research model studies the scoreboard and proposes new genomes. Each is backtested with fees and slippage on an in-sample and an out-of-sample period; only ones profitable on **both** go live. Strategies that lose live get fired. |
-| **Whale tracking** | Scans the public leaderboard for consistently profitable, actively trading accounts (filters out market makers), polls their positions every few seconds, and can copy large new positions — and their exits. |
+| **Limit entries** | Rule and whale trades go in as post-only limit orders at the best bid / ask: a third of the fee and no slippage. An order that the market does not come back to is cancelled and the trade is skipped. News trades still use market orders, because there seconds matter more than the fee. Take-profits rest on the book as limit orders too; only stops cross the spread. |
+| **Evolution** | Every few hours the research model studies the scoreboard and proposes new genomes. Each is backtested with the same entry rule and fees as live trading, on an in-sample and an out-of-sample period; only ones profitable on **both** move on. |
+| **Forward test** | A backtest pass is not enough. Every strategy — live or benched — also trades on paper against live prices ("shadow trades", same entries, stops and fees). A strategy gets real money only once that paper record is profitable too, and loses it as soon as it is not. Until enough strategies have a record, the best backtested ones fill in at reduced size. |
+| **Whale tracking** | Scans the public leaderboard for consistently profitable, actively trading accounts (filters out market makers) and watches them through a live fill stream, so a move is seen about a second after it happens (a slower full poll runs as a backstop). Large new positions can be copied — and their exits. |
+| **Copy scoring** | Every large move of every followed account is also copied on paper. An account whose copies lose money is no longer copied with real money (it stays watched and can earn its way back), and at the next leaderboard scan it is replaced. |
 | **News** | Tree of Alpha push feed (tweets, exchange announcements, gov, blogs), Binance listing API and RSS. A fast model classifies each fresh headline in about a second; strong ones are traded immediately. |
 | **AI trade approval** | Before a rule or whale trade opens, the decision model sees the signal, market state, whale positioning, recent headlines, account exposure and its own past lessons, then approves, resizes or vetoes. |
 | **AI position review** | Every 10 minutes the model looks at open positions and may close or tighten stops. |
@@ -77,11 +81,12 @@ The defaults are aggressive on purpose (up to 25x, 2.5% of equity risked per tra
 
 - **Risk-based sizing** — the stop distance sets the position size; leverage only decides how much margin backs it.
 - **Stop always inside liquidation** — leverage is reduced automatically if the stop would sit too near the liquidation price.
+- **Same-direction limits** — coins move together, so four longs are really one big long. At most `maxSameSidePositions` (3) positions point the same way, and net exposure (longs minus shorts) is capped at `maxNetExposureX` (12×) equity. Resting entry orders count.
 - **Break-even and trailing stops**, time stops, per-coin cooldowns.
 - **Loss-streak pause**, **daily loss limit** (15%), and a **max-drawdown kill switch** (45% from peak: closes everything and halts until you press Resume).
 - In testnet/live, stop-loss and take-profit orders rest **on the exchange**, so they survive a crash or power cut. If a stop can't be placed the position is closed immediately.
 
-Want it wilder or tamer? Change `maxLeverage`, `riskPerTradePct` and `maxOpenPositions`. `riskPerTradePct` is the one that matters most: at 2.5% it takes ~28 straight losses to halve the account; at 10% it takes 7.
+Want it wilder or tamer? Change `maxLeverage`, `riskPerTradePct` and `maxOpenPositions` — in `config.js`, or on the dashboard's System page. `riskPerTradePct` is the one that matters most: at 2.5% it takes ~28 straight losses to halve the account; at 10% it takes 7.
 
 ## Modes (config.js → `mode`)
 
@@ -93,7 +98,16 @@ Want it wilder or tamer? Change `maxLeverage`, `riskPerTradePct` and `maxOpenPos
 
 For testnet/live, create an **API wallet** on Hyperliquid (More → API) and use its key: it can trade but cannot withdraw.
 The live execution code has been written against the official API but **has not been run with a funded account** — prove
-it on testnet first.
+it on testnet first. There is a command for exactly that:
+
+```powershell
+npm run selftest
+```
+
+It makes one tiny real call to each AI model in `config.js` (if `OPENROUTER_API_KEY` is set), and then — always on
+**testnet**, whatever `mode` says — places a post-only order and cancels it, opens a ~$20 BTC position with a stop and a
+target on the exchange, moves the stop, closes the position and checks that nothing is left behind. It needs
+`HL_PRIVATE_KEY` of a wallet with testnet USDC (free at app.hyperliquid-testnet.xyz/drip). Every step prints ✔ or ✘.
 
 ## Commands
 
@@ -122,7 +136,18 @@ node src/main.js reset-paper
 ```
 Reset the paper account balance.
 
+## Backups
+
+Once a day the bot saves a snapshot of the trade journal and all state files in `data/backups/<date>/` and keeps the
+last 7. The System page has a **Snapshot now** button and **Download everything**, which gives you one JSON file with
+every trade, the equity curve, the strategies, the paper-test records and your settings (no keys or passwords).
+Snapshots sit on the same disk as the bot, so for real safety download that file now and then, or back up the data
+volume from your hosting panel.
+
 ## Costs
+
+Trading: with limit entries a round trip costs about 0.03% of the position when the target is hit and 0.08% when the
+stop is hit (market orders: 0.08% and 0.13%). At 20× leverage that difference is roughly 1% of margin per trade.
 
 OpenRouter usage is capped by `ai.dailyBudgetUsd` (default $5/day); past that the bot falls back to rules until the next
 UTC day. Models are set in `config.js → ai` — any OpenRouter model id works. Cheaper: point all three at a small model.
@@ -139,8 +164,12 @@ src/ai/              OpenRouter client, prompts, evolver
 src/news.js          real-time news sources
 src/wallets.js       leaderboard scan + account tracking
 src/exchange/        paper simulator and live Hyperliquid execution
-src/risk.js          sizing and circuit breakers
-data/                journal.db (trades), strategies.json (the evolving pool), bot.log, candle cache
+src/shadow.js        paper forward tests: strategies, whale copies, AI vetoes
+src/risk.js          sizing, exposure limits and circuit breakers
+src/settings.js      what the dashboard may change, and within which range
+src/selftest.js      the testnet / AI self-check
+data/                journal.db (trades), strategies.json (the evolving pool), shadow.json (paper tests),
+                     settings.json (dashboard changes), backups/, bot.log, candle cache
 ```
 
 ## Honest limits
@@ -148,4 +177,6 @@ data/                journal.db (trades), strategies.json (the evolving pool), b
 - Backtests use weeks of data, not years. Passing in- and out-of-sample reduces curve-fitting; it does not remove it.
 - News trading competes with firms that react in milliseconds. This bot reacts in ~1–3 seconds — good for stories that take minutes to price in, not for the first tick.
 - Copying whales means entering after them, at a worse price, without knowing their hedges on other venues.
-- Paper fills are optimistic compared with a real order book, especially on small coins.
+- Paper fills are optimistic compared with a real order book, especially on small coins. Limit orders are simulated conservatively (they fill only once the market has traded through their price), but queue position on a real book is still unknowable.
+- Limit entries miss trades: the ones that run away without looking back never fill, and those are often the best ones. The backtest and the paper test both account for that, but it is a real cost.
+- The paper forward test needs time — a 1-hour strategy can take a week or more to collect enough trades to be judged.

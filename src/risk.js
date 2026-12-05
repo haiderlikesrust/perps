@@ -8,7 +8,7 @@ export class Risk {
   constructor(cfg) { this.cfg = cfg.risk; }
 
   /** Turn an idea (stop %, wanted leverage, size multiplier) into an executable, bounded order. */
-  plan({ equity, asset, px, side, stopPct, tpPct, leverage, sizeMult = 1, openNotional = 0 }) {
+  plan({ equity, asset, px, side, stopPct, tpPct, leverage, sizeMult = 1, openNotional = 0, netNotional = 0 }) {
     const r = this.cfg;
     if (!(px > 0) || !(equity > 0)) return { ok: false, reason: 'no price or equity' };
     const dir = side === 'long' ? 1 : -1;
@@ -26,6 +26,11 @@ export class Risk {
     let notional = riskUsd / (stopPct / 100);
     notional = Math.min(notional, equity * (r.maxMarginPerTradePct / 100) * lev);
     notional = Math.min(notional, equity * r.maxTotalNotionalX - openNotional);
+    // Net directional exposure: longs minus shorts (netNotional is signed, + = net long). A hedge gets more room.
+    if (r.maxNetExposureX > 0 && notional > equity * r.maxNetExposureX - dir * netNotional) {
+      notional = equity * r.maxNetExposureX - dir * netNotional;
+      if (notional < 11) return { ok: false, reason: `net ${side} exposure limit reached (${r.maxNetExposureX}× equity)` };
+    }
     if (notional < 11) return { ok: false, reason: `size too small ($${notional.toFixed(2)} notional; exchange minimum is $10)` };
 
     const step = 10 ** -asset.szDecimals;
@@ -60,6 +65,17 @@ export class Risk {
     if (openCount >= this.cfg.maxOpenPositions) return 'max open positions';
     if ((state.cooldowns?.[coin] ?? 0) > Date.now()) return `${coin} on cooldown`;
     return null;
+  }
+
+  /**
+   * Coins move together, so four longs are closer to one big long than to four trades.
+   * book: [{ side }] of everything open or resting. Returns a reason when one more on `side` is too many.
+   */
+  sameSideBlock(side, book) {
+    const max = this.cfg.maxSameSidePositions;
+    if (!(max > 0)) return null;
+    const n = book.filter(b => b.side === side).length;
+    return n >= max ? `already ${n} ${side}s open (same-direction limit is ${max})` : null;
   }
 
   /** Bookkeeping after a trade closes. */

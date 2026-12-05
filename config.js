@@ -9,8 +9,18 @@ export default {
 
   paper: {
     startingEquity: 1000, // USDC
-    takerFeeBps: 4.5,     // Hyperliquid base taker fee = 0.045%
-    slippageBps: 2,       // assumed slippage per fill
+    takerFeeBps: 4.5,     // Hyperliquid base taker fee = 0.045% (market orders, stop-losses)
+    makerFeeBps: 1.5,     // Hyperliquid base maker fee = 0.015% (resting limit orders, take-profits)
+    slippageBps: 2,       // assumed slippage per market fill
+  },
+
+  entry: {
+    // 'limit'  = rest a post-only order at the best bid / ask: a third of the fee and no slippage, but it only
+    //            fills if the market comes to it. Rule strategies wait one bar of their timeframe, exactly as backtested.
+    // 'market' = cross the spread at once (always used for news, where seconds matter).
+    mode: 'limit',
+    timeoutSec: 90,       // how long a whale-copy limit order may rest before it is cancelled
+    onTimeout: 'cancel',  // 'cancel' = skip the trade; 'market' = chase it with a market order (backtests assume cancel)
   },
 
   universe: {
@@ -31,6 +41,8 @@ export default {
     maxLeverage: 25,          // hard cap; also capped by each asset's own max leverage
     riskPerTradePct: 2.5,     // % of equity lost if the stop is hit (before the size multiplier)
     maxOpenPositions: 4,
+    maxSameSidePositions: 3,  // crypto moves together: at most this many longs (or shorts) at once
+    maxNetExposureX: 12,      // |long notional − short notional| may not exceed equity × this
     maxMarginPerTradePct: 30, // max % of equity posted as margin on one trade
     maxTotalNotionalX: 25,    // sum of position notionals may not exceed equity × this
     minStopPct: 0.35,         // stops tighter than this get eaten by fees + noise
@@ -82,6 +94,10 @@ export default {
     minAccountPct: 8,        // ... or smaller than this % of the whale's account
     copyExits: true,         // close our copy when the whale closes
     rediscoverHours: 12,
+    instant: true,           // live fill stream per account: a move is seen in about a second instead of one poll later
+    // Every large move of every followed account is also copied on paper ("shadow") and scored.
+    // An account is only copied with real money while copying it has not proven unprofitable.
+    copyScore: { minTrades: 6, minAvgR: 0 },
   },
 
   evolution: {
@@ -94,7 +110,13 @@ export default {
     minOosAvgR: 0.05,        // out-of-sample expectancy (in R, after fees) needed to go live
     retireMinTrades: 10,     // live trades before a strategy can be fired ...
     retireSumR: -5,          // ... if its live total is at or below this many R
+    // Forward test: every strategy, live or benched, also trades on paper against live prices. A backtest pass is
+    // not enough — a strategy must also be profitable there to earn (and keep) a live slot. While too few have a
+    // forward record, the best backtested ones fill in at reduced size so the bot is never idle.
+    forward: { enabled: true, minTrades: 12, minAvgR: 0.03, unprovenSizeMult: 0.6 },
   },
+
+  backup: { enabled: true, keepDays: 7 }, // daily snapshot of the journal and state files in data/backups/
 
   // The dashboard always asks for the password in DASHBOARD_PASSWORD (.env). host '127.0.0.1' = this computer only;
   // on a server set the environment variable DASHBOARD_HOST=0.0.0.0 (the Docker image does this for you).

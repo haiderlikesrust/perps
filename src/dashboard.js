@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import { ROOT, DATA_DIR, log } from './util.js';
+import { ROOT, DATA_DIR, log, utcDay } from './util.js';
+import { describe, updateSettings } from './settings.js';
 
 const COOKIE = 'perpy_session';
 const SESSION_MS = 7 * 24 * 3600e3;
@@ -124,6 +125,23 @@ export function startDashboard(engine, { port, host }) {
       if (GET && p === '/') return send(req, res, 200, page('dashboard.html'), { 'content-type': 'text/html; charset=utf-8' });
       if (GET && p === '/api/state') return send(req, res, 200, engine.snapshot());
       if (GET && p === '/api/equity') return send(req, res, 200, engine.equityHistory(Math.max(0, Number(url.searchParams.get('hours')) || 0)));
+      if (GET && p === '/api/chart') {
+        const chart = await engine.tradeChart({ id: Number(url.searchParams.get('trade')) || 0, coin: url.searchParams.get('coin') || '' });
+        return chart ? send(req, res, 200, chart) : send(req, res, 404, { error: 'no such trade' });
+      }
+      if (GET && p === '/api/settings') return send(req, res, 200, { groups: describe(engine.cfg), mode: engine.mode });
+      if (POST && p === '/api/settings') {
+        if (!sameOrigin(req)) return send(req, res, 403, { error: 'forbidden' });
+        let body;
+        try { body = JSON.parse(await readBody(req)); } catch { return send(req, res, 400, { error: 'bad request' }); }
+        const out = updateSettings(engine.cfg, body);
+        if (out.ok && out.changed.length) { engine.journal.event('settings', { changed: out.changed, by: clientIp(req) }); engine.onSettings(out.changed); }
+        return send(req, res, out.ok ? 200 : 400, { ...out, groups: describe(engine.cfg) });
+      }
+      if (GET && p === '/api/backup') {
+        log('dash', `data export downloaded from ${clientIp(req)}`);
+        return send(req, res, 200, engine.exportData(), { 'content-disposition': `attachment; filename="perpy-${engine.mode}-${utcDay()}.json"` });
+      }
       if (POST && p.startsWith('/api/cmd/')) {
         if (!sameOrigin(req)) return send(req, res, 403, { error: 'forbidden' });
         const done = await engine.command(p.split('/').pop(), url.searchParams.get('coin') || undefined);

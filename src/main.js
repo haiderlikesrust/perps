@@ -7,6 +7,8 @@ const envFile = path.join(ROOT, '.env');
 if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
 
 const { default: cfg } = await import('../config.js');
+const { applyOverrides } = await import('./settings.js');
+applyOverrides(cfg); // settings changed on the dashboard win over config.js
 const cmd = process.argv[2] || 'run';
 
 function checkMode() {
@@ -30,7 +32,7 @@ async function loadMarket() {
 }
 
 const btRow = (s, robust) => ({
-  strategy: s.id, status: s.status, tf: s.timeframe, trades: s.backtest.all.n, 'win%': s.backtest.all.winRate, avgR: s.backtest.all.avgR, sumR: s.backtest.all.sumR,
+  strategy: s.id, status: s.status, tf: s.timeframe, trades: s.backtest.all.n, 'fill%': s.backtest.fillPct, 'win%': s.backtest.all.winRate, avgR: s.backtest.all.avgR, sumR: s.backtest.all.sumR,
   'in-sample avgR': s.backtest.is.avgR, 'out-of-sample avgR': s.backtest.oos.avgR, maxDD_R: s.backtest.all.maxDdR, robust: robust(s.backtest),
 });
 
@@ -63,12 +65,13 @@ try {
       const { Brain } = await import('./ai/brain.js');
       const { Journal } = await import('./journal.js');
       pool.lastEvolvedAt = Date.now();
-      const report = await evolve({ pool, market, brain: new Brain(cfg, new LLM(cfg), pool), cfg, journal: new Journal() });
+      const { ShadowBook } = await import('./shadow.js');
+      const report = await evolve({ pool, market, brain: new Brain(cfg, new LLM(cfg), pool), cfg, journal: new Journal(), shadow: new ShadowBook(cfg, market) });
       if (report.notes) console.log(`\nResearcher notes: ${report.notes}`);
       if (report.rejected.length) { console.log('\nRejected candidates:'); table(report.rejected.map(r => ({ name: r.name, why: r.why, trades: r.backtest?.trades, avgR: r.backtest?.avgR, 'in-sample': r.backtest?.in_sample_avgR, 'out-of-sample': r.backtest?.out_of_sample_avgR }))); }
     } else { evaluateAll(pool, market, cfg); pool.save(); }
     const rows = pool.rules().filter(s => s.status !== 'retired' && s.backtest).sort((a, b) => robust(b.backtest) - robust(a.backtest));
-    console.log(`\nBacktest over ~${rows[0]?.backtest.days ?? '?'} days, ${market.universe.length} coins, after fees + slippage. R = profit ÷ risk per trade.`);
+    console.log(`\nBacktest over ~${rows[0]?.backtest.days ?? '?'} days, ${market.universe.length} coins, ${cfg.entry.mode} entries, after fees + slippage. R = profit ÷ risk per trade. fill% = signals whose entry order would have filled.`);
     table(rows.map(s => btRow(s, robust)));
     process.exit(0);
   } else if (cmd === 'status') {
@@ -85,11 +88,14 @@ try {
     const { PaperExchange } = await import('./exchange/paper.js');
     const { writeJson } = await import('./util.js');
     PaperExchange.reset(cfg);
-    writeJson('state.paper.json', { meta: {}, cooldowns: {}, peakEquity: 0, day: '', dayStartEquity: 0, lossStreak: 0, pausedUntil: 0, halted: null, dayHalted: false, manualPause: false });
+    writeJson('state.paper.json', { meta: {}, pending: {}, cooldowns: {}, peakEquity: 0, day: '', dayStartEquity: 0, lossStreak: 0, pausedUntil: 0, halted: null, dayHalted: false, manualPause: false });
     console.log(`Paper account reset to $${cfg.paper.startingEquity}. (Trade history in data/journal.db is kept.)`);
     process.exit(0);
+  } else if (cmd === 'selftest') {
+    const { selftest } = await import('./selftest.js');
+    process.exit((await selftest(cfg)) ? 0 : 1);
   } else {
-    console.log('Usage: node src/main.js [run | backtest | evolve | status | reset-paper]');
+    console.log('Usage: node src/main.js [run | backtest | evolve | status | selftest | reset-paper]');
     process.exit(1);
   }
 } catch (e) {

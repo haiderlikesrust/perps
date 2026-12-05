@@ -1,0 +1,268 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// These modules write state files: point them at a throwaway folder before anything is imported.
+process.env.AIPERPS_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'aiperps-test-'));
+const { default: baseCfg } = await import('../config.js');
+const { Market } = await import('../src/market.js');
+const { PaperExchange } = await import('../src/exchange/paper.js');
+const { ShadowBook } = await import('../src/shadow.js');
+const { Risk } = await import('../src/risk.js');
+const { legCosts } = await import('../src/costs.js');
+const { validate, applyOverrides, updateSettings, describe } = await import('../src/settings.js');
+const { simulate } = await import('../src/strategies/backtest.js');
+const { validateGenome } = await import('../src/strategies/dsl.js');
+const { computeFeatures } = await import('../src/indicators.js');
+const { rank, forwardState } = await import('../src/ai/evolver.js');
+
+const clone = o => structuredClone(o);
+const asset = { name: 'X', idx: 0, szDecimals: 3, maxLeverage: 40, funding: 0 };
+
+/** A market whose prices the test sets by hand. */
+function fakeMarket(cfg, mid = 100) {
+  const m = new Market(cfg, { testnet: false }, {});
+  m.assets.set('X', asset);
+  m.set = (bid, ask) => { m.mids.X = (bid + ask) / 2; m.bbo.set('X', { bid, ask, t: Date.now() }); };
+  m.set(mid - 0.01, mid + 0.01);
+  return m;
+}
+
+/** A paper account that starts empty (state is saved to disk, so each test resets it). */
+const freshPaper = (cfg, m) => { PaperExchange.reset(cfg); return new PaperExchange(cfg, m); };
+
+test('paper: a limit entry rests until the market trades through it, then fills at its own price for the maker fee', async () => {
+  const cfg = clone(baseCfg), m = fakeMarket(cfg), ex = freshPaper(cfg, m);
+  const bal0 = ex.balance;
+  await ex.placeLimit({ coin: 'X', side: 'long', size: 1, px: 99.99, leverage: 10, asset });
+  assert.equal((await ex.pollLimit('X')).status, 'resting');
+  assert.equal(ex.positions().size, 0);
+  m.set(99.98, 99.995); // ask still above our bid: the level has not traded out
+  assert.equal((await ex.pollLimit('X')).status, 'resting');
+  m.set(99.97, 99.99);  // ask reaches our price: filled
+  const f = await ex.pollLimit('X');
+  assert.equal(f.status, 'filled');
+  assert.equal(f.px, 99.99);
+  assert.ok(Math.abs(f.fee - 99.99 * cfg.paper.makerFeeBps / 1e4) < 1e-9);
+  assert.ok(Math.abs(bal0 - ex.balance - f.fee) < 1e-9);
+  assert.equal((await ex.pollLimit('X')).status, 'gone');
+});
+
+test('paper: a market entry pays taker fee and slippage; a target exit pays the maker fee, a stop the taker fee', async () => {
+  const cfg = clone(baseCfg), m = fakeMarket(cfg), ex = freshPaper(cfg, m);
+  const f = await ex.open({ coin: 'X', side: 'long', size: 1, leverage: 10, asset });
+  assert.ok(f.px > 100, 'buys above mid');
+  assert.ok(Math.abs(f.fee - f.px * cfg.paper.takerFeeBps / 1e4) < 1e-9);
+  await ex.protect('X', 99, 102);
+  m.set(101.9, 101.95);
+  assert.equal((await ex.sync(m.mids)).length, 0, 'bid has not reached the target');
+  m.set(102, 102.02);
+  const [tp] = await ex.sync(m.mids);
+  assert.equal(tp.reason, 'take_profit');
+  assert.equal(tp.px, 102);
+  assert.ok(Math.abs(tp.fee - (f.fee + 102 * cfg.paper.makerFeeBps / 1e4)) < 1e-9);
+
+  m.set(99.99, 100.01);
+  const g = await ex.open({ coin: 'X', side: 'short', size: 1, leverage: 10, asset });
+  await ex.protect('X', 101, 98);
+  m.set(101.2, 101.22);
+  const [sl] = await ex.sync(m.mids);
+  assert.equal(sl.reason, 'stop');
+  assert.ok(sl.px >= 101.2, 'a stop fills at the market or worse');
+  assert.ok(sl.fee > g.fee + 101 * cfg.paper.makerFeeBps / 1e4, 'stop exit costs more than a maker exit');
+  assert.ok(sl.pnl < 0);
+});
+
+test('paper: cancelling a resting entry leaves nothing behind', async () => {
+  const cfg = clone(baseCfg), m = fakeMarket(cfg), ex = freshPaper(cfg, m);
+  await ex.placeLimit({ coin: 'X', side: 'short', size: 2, px: 100.01, leverage: 5, asset });
+  assert.equal(await ex.cancelLimit('X'), null);
+  m.set(100.5, 100.6);
+  assert.equal((await ex.pollLimit('X')).status, 'gone');
+  assert.equal(ex.positions().size, 0);
+});
+
+test('shadow book: scores a paper trade in R after costs, and counts entries that never fill', () => {
+  const cfg = clone(baseCfg); cfg.entry.mode = 'limit';
+  const m = fakeMarket(cfg), sb = new ShadowBook(cfg, m);
+  const t = sb.open({ kind: 'strategy', ref: 's1', coin: 'X', side: 'long', stopPct: 1, tpPct: 2, ttlMs: 60e3 });
+  assert.equal(t.state, 'resting');
+  assert.equal(sb.open({ kind: 'strategy', ref: 's1', coin: 'X', side: 'long', stopPct: 1, tpPct: 2 }), null, 'one test per strategy and coin at a time');
+  sb.tick(m.mids);
+  assert.equal(t.state, 'resting');
+  m.set(99.9, 99.99); sb.tick(m.mids);
+  assert.equal(t.state, 'open');
+  assert.equal(t.entry, 99.99);
+  m.set(102.1, 102.12); sb.tick(m.mids); // through the target
+  const s = sb.stat('strategy', 's1'), c = legCosts(cfg);
+  assert.equal(s.n, 1);
+  assert.ok(Math.abs(s.avgR - (2 - c.entryLimit - c.tp)) < 0.002, `avgR ${s.avgR}`);
+
+  const miss = sb.open({ kind: 'strategy', ref: 's2', coin: 'X', side: 'short', stopPct: 1, tpPct: 2, ttlMs: -1 });
+  assert.ok(miss);
+  sb.tick(m.mids);
+  assert.equal(sb.stat('strategy', 's2').missed, 1);
+  assert.equal(sb.stat('strategy', 's2').n, 0);
+
+  // A whale copy is closed when the whale leaves, at the current price.
+  cfg.entry.mode = 'market';
+  sb.open({ kind: 'wallet', ref: '0xabc', coin: 'X', side: 'short', stopPct: 2, tpPct: 5 });
+  m.set(101.0, 101.02); sb.tick(m.mids);
+  sb.closeByRef('wallet', '0xabc', 'X', 'whale_exit');
+  const w = sb.stat('wallet', '0xabc');
+  assert.equal(w.n, 1);
+  assert.ok(w.avgR > 0, 'short from ~102 closed at ~101 is a win');
+});
+
+test('risk: same-direction and net-exposure limits', () => {
+  const cfg = clone(baseCfg); cfg.risk.maxSameSidePositions = 2; cfg.risk.maxNetExposureX = 5;
+  const risk = new Risk(cfg);
+  assert.equal(risk.sameSideBlock('long', [{ side: 'long' }, { side: 'short' }]), null);
+  assert.match(risk.sameSideBlock('long', [{ side: 'long' }, { side: 'long' }]), /same-direction/);
+  assert.equal(risk.sameSideBlock('short', [{ side: 'long' }, { side: 'long' }]), null);
+  const base = { equity: 1000, asset, px: 100, stopPct: 0.5, tpPct: 1, leverage: 25, sizeMult: 1 };
+  const free = risk.plan({ ...base, side: 'long' });
+  const capped = risk.plan({ ...base, side: 'long', netNotional: 3000 });
+  assert.ok(free.notional > 2500);
+  assert.ok(capped.ok && capped.notional <= 2000.01, `capped to the room left: ${capped.notional}`);
+  assert.equal(risk.plan({ ...base, side: 'long', netNotional: 5000 }).ok, false);
+  const hedge = risk.plan({ ...base, side: 'short', netNotional: 5000 });
+  assert.ok(hedge.ok && Math.abs(hedge.notional - free.notional) < 1, 'a hedge is not limited by the net cap');
+});
+
+test('settings: only whitelisted keys inside their range; all-or-nothing; changes reach the live config', () => {
+  assert.equal(validate('mode', 'live').ok, false);
+  assert.equal(validate('ai.fastModel', 'x').ok, false);
+  assert.equal(validate('risk.maxLeverage', 500).ok, false);
+  assert.equal(validate('risk.maxLeverage', '12').value, 12);
+  assert.equal(validate('risk.maxLeverage', 'abc').ok, false);
+  assert.equal(validate('ai.approveTrades', 'yes').ok, false);
+  assert.equal(validate('entry.mode', 'limit').ok, true);
+  assert.equal(validate('entry.mode', 'yolo').ok, false);
+
+  const cfg = clone(baseCfg);
+  applyOverrides(cfg);
+  const lev0 = cfg.risk.maxLeverage;
+  const bad = updateSettings(cfg, { changes: { 'risk.maxLeverage': 10, 'risk.riskPerTradePct': 99 } });
+  assert.equal(bad.ok, false);
+  assert.equal(cfg.risk.maxLeverage, lev0, 'nothing applied when one value is invalid');
+  assert.equal(updateSettings(cfg, { changes: { 'risk.minStopPct': 2, 'risk.maxStopPct': 1.5 } }).ok, false);
+  const ok = updateSettings(cfg, { changes: { 'risk.maxLeverage': 10, 'evolution.forward.minTrades': 20, 'ai.approveTrades': false } });
+  assert.deepEqual(ok.changed.sort(), ['ai.approveTrades', 'evolution.forward.minTrades', 'risk.maxLeverage']);
+  assert.equal(cfg.risk.maxLeverage, 10);
+  assert.equal(cfg.evolution.forward.minTrades, 20);
+  const item = describe(cfg).flatMap(g => g.items).find(i => i.key === 'risk.maxLeverage');
+  assert.equal(item.value, 10); assert.equal(item.default, lev0);
+
+  const fresh = clone(baseCfg); // a restart re-reads config.js, then layers the saved changes on top
+  assert.deepEqual(applyOverrides(fresh).sort(), ['ai.approveTrades', 'evolution.forward.minTrades', 'risk.maxLeverage']);
+  assert.equal(fresh.risk.maxLeverage, 10);
+  updateSettings(fresh, { reset: ['risk.maxLeverage', 'evolution.forward.minTrades', 'ai.approveTrades'] });
+  assert.equal(fresh.risk.maxLeverage, lev0);
+  assert.deepEqual(applyOverrides(clone(baseCfg)), []);
+});
+
+test('backtest: a limit entry only trades when the next bar comes back through the signal close', () => {
+  // Every bar opens above the previous close and never dips back: a market order gets in, a resting bid never fills.
+  const bars = []; let p = 100;
+  for (let i = 0; i < 600; i++) { const o = p * 1.0005; p = o * 1.002; bars.push({ t: i * 300e3, o, h: p * 1.0005, l: o, c: p, v: 100 }); }
+  const f = computeFeatures(bars);
+  const g = validateGenome({ name: 'up', timeframe: '5m', long: [['close', '>', 'ema21']], short: [], stopAtr: 2, tpAtr: 3, maxHoldBars: 20 }).genome;
+  const opts = { costs: { entry: 0.015, tp: 0.015, stop: 0.065 }, minStopPct: 0.35, maxStopPct: 6 };
+  const series = new Map([['X', f]]);
+  const market = simulate(g, series, { ...opts, limit: false }), limit = simulate(g, series, { ...opts, limit: true });
+  assert.ok(market.length > 3, `market trades: ${market.length}`);
+  assert.equal(limit.length, 0);
+  assert.ok(limit.signals > 0);
+});
+
+test('forward test: real money needs a profitable paper record; a failed one never trades', () => {
+  const cfg = clone(baseCfg);
+  Object.assign(cfg.evolution, { maxActive: 3, minActive: 2, minTrades: 25, minOosAvgR: 0.05, forward: { enabled: true, minTrades: 3, minAvgR: 0.03, unprovenSizeMult: 0.6 } });
+  const bt = avgR => ({ all: { n: 100, avgR, score: avgR * 10 }, is: { n: 60, avgR }, oos: { n: 40, avgR } });
+  const mk = (id, avgR, status = 'benched') => ({ id, kind: 'rule', status, backtest: bt(avgR), live: { trades: 0, sumR: 0 } });
+  const items = [mk('proven', 0.1), mk('failed', 0.4, 'active'), mk('untested_good', 0.3), mk('untested_ok', 0.2), mk('bad_backtest', -0.2, 'active')];
+  const pool = { rules: st => items.filter(s => !st || s.status === st) };
+  const recs = { proven: [1, 0.5, -0.2], failed: [-1, -1, 0.2] };
+  const shadow = { stat: (k, id) => { const r = recs[id] || []; const sum = r.reduce((a, b) => a + b, 0); return { n: r.length, total: r.length, wins: r.filter(x => x > 0).length, sumR: sum, avgR: r.length ? sum / r.length : 0, missed: 0, recent: r }; } };
+  assert.equal(forwardState(shadow, cfg, 'proven').state, 'proven');
+  assert.equal(forwardState(shadow, cfg, 'failed').state, 'failed');
+  assert.equal(forwardState(shadow, cfg, 'untested_good').state, 'testing');
+  const moved = rank({ pool, cfg, shadow });
+  const active = items.filter(s => s.status === 'active').map(s => s.id).sort();
+  assert.deepEqual(active, ['proven', 'untested_good'], 'the proven one first, then the best untested backtest fills the minimum');
+  assert.equal(items.find(s => s.id === 'proven').unproven, false);
+  assert.equal(items.find(s => s.id === 'untested_good').unproven, true);
+  assert.deepEqual(moved.benched.sort(), ['bad_backtest', 'failed']);
+});
+
+test('engine: signal → resting limit order → fill → managed position → target; unfilled orders expire; limits hold', async () => {
+  const { Engine } = await import('../src/engine.js');
+  const cfg = clone(baseCfg);
+  Object.assign(cfg.entry, { mode: 'limit', timeoutSec: 60, onTimeout: 'cancel' });
+  Object.assign(cfg.risk, { maxOpenPositions: 4, maxSameSidePositions: 1, coinCooldownMin: 0 });
+  PaperExchange.reset(cfg);
+  const eng = new Engine(cfg); // nothing is started: no network, no timers
+  const m = eng.market;
+  for (const c of ['X', 'Y']) m.assets.set(c, { ...asset, name: c });
+  const set = (c, bid, ask) => { m.mids[c] = (bid + ask) / 2; m.bbo.set(c, { bid, ask, t: Date.now() }); };
+  set('X', 99.99, 100.01); set('Y', 49.99, 50.01);
+  eng.exchange = new PaperExchange(cfg, m);
+  eng.equityNow = 1000; eng.risk.update(eng.state, 1000);
+  const sig = (coin, side, extra = {}) => ({ ts: Date.now(), coin, side, strategy: 'whale_copy', strength: 0.7, stopPct: 1, tpPct: 2, maxHoldMs: 3600e3, entryTtlMs: 60e3, reason: 'test signal', ...extra });
+
+  await eng.handleSignal(sig('X', 'long'));
+  const o = eng.state.pending.X;
+  assert.ok(o, 'an entry order is resting');
+  assert.equal(o.limitPx, 99.99, 'it joins the best bid');
+  assert.equal(eng.decisions[0].action, 'resting');
+  assert.equal(eng.exchange.positions().size, 0);
+
+  // While it rests it counts as a long: a second long is refused, on any coin.
+  await eng.handleSignal(sig('Y', 'long'));
+  assert.equal(eng.decisions[0].action, 'blocked');
+  assert.match(eng.decisions[0].detail, /same-direction/);
+
+  set('X', 99.95, 99.98); // the market trades through our bid
+  await eng.tick(m.mids);
+  const meta = eng.state.meta.X;
+  assert.ok(meta && !eng.state.pending.X, 'the order became a position');
+  assert.equal(meta.entry, 99.99);
+  assert.equal(meta.entryType, 'limit');
+  assert.ok(Math.abs(meta.stop - 99.99 * 0.99) < 1e-9 && Math.abs(meta.tp - 99.99 * 1.02) < 1e-9, 'stop and target hang off the fill price');
+  assert.equal(eng.state.entryStats.filled, 1);
+
+  set('X', 102.0, 102.02); // bid reaches the target
+  await eng.tick(m.mids);
+  assert.equal(eng.state.meta.X, undefined);
+  const [t] = eng.journal.closedTrades('paper', 1);
+  assert.equal(t.exit_reason, 'take_profit');
+  const c = legCosts(cfg);
+  assert.ok(Math.abs(t.r - (2 - c.entryLimit - c.tp)) < 0.01, `both legs paid the maker fee: ${t.r}R`);
+  assert.equal(eng.pool.get('whale_copy').live.trades, 1);
+
+  // An order the market never comes back to is cancelled and recorded as missed.
+  set('Y', 49.99, 50.01);
+  await eng.handleSignal(sig('Y', 'short', { entryTtlMs: -1 }));
+  assert.ok(eng.state.pending.Y);
+  await eng.tick(m.mids);
+  assert.equal(eng.state.pending.Y, undefined);
+  assert.equal(eng.decisions[0].action, 'missed');
+  assert.equal(eng.state.entryStats.missed, 1);
+  assert.equal(eng.exchange.orders.size, 0);
+
+  // News skips the queue: straight in at market, taker fee.
+  await eng.handleSignal(sig('Y', 'short', { strategy: 'news', fast: true }));
+  assert.equal(eng.state.meta.Y?.entryType, 'market');
+  assert.ok(eng.state.meta.Y.entry < 50, 'a market sell fills below mid');
+
+  // Close-all cancels resting orders too.
+  set('X', 99.99, 100.01);
+  await eng.handleSignal(sig('X', 'long', { ts: Date.now() + 1, strategy: 'news', fast: false }));
+  assert.ok(eng.state.pending.X);
+  await eng.flatten('manual');
+  assert.deepEqual([Object.keys(eng.state.pending), Object.keys(eng.state.meta)], [[], []]);
+  eng.journal.db.close();
+});

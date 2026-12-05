@@ -38,6 +38,13 @@ export class HLInfo {
   allMids() { return this.post({ type: 'allMids' }, 2); }
   clearinghouseState(user) { return this.post({ type: 'clearinghouseState', user }, 2); }
 
+  /** Candles between two times (the exchange keeps roughly the latest 5000 per timeframe). */
+  async candlesRange(coin, interval, startTime, endTime) {
+    const bars = Math.ceil((endTime - startTime) / INTERVAL_MS[interval]);
+    const raw = await this.post({ type: 'candleSnapshot', req: { coin, interval, startTime: Math.floor(startTime), endTime: Math.ceil(endTime) } }, 20 + Math.ceil(bars / 60), { timeout: 30000 });
+    return raw.map(k => ({ t: k.t, o: +k.o, h: +k.h, l: +k.l, c: +k.c, v: +k.v }));
+  }
+
   /** Returns [{t,o,h,l,c,v}] oldest first (the last one may still be forming). */
   async candles(coin, interval, bars) {
     const ms = INTERVAL_MS[interval];

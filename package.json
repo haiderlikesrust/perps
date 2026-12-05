@@ -12,6 +12,7 @@
     "backtest": "node src/main.js backtest",
     "evolve": "node src/main.js evolve",
     "status": "node src/main.js status",
+    "selftest": "node src/main.js selftest",
     "test": "node --test test/"
   },
   "dependencies": {

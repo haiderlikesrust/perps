@@ -20,7 +20,7 @@ ${UNTRUSTED}
 How to judge:
 - The system WANTS to take risk and trade actively. Veto only for concrete reasons: the signal fights a strong higher-timeframe move, the move is exhausted, a fresh headline contradicts it, funding or crowd positioning makes it a crowded trade, tracked whales are positioned against it, the account is already exposed to the same idea, or the strategy has a poor recent record.
 - Favour confluence: several strategies agreeing, whales on the same side, supportive news.
-- Sizing is risk-based: the stop distance sets position size, so a wider stop does not mean more risk. Stops tighter than about 1x the 5m ATR are usually noise-stopped; fees are ~0.09% round trip plus slippage.
+- Sizing is risk-based: the stop distance sets position size, so a wider stop does not mean more risk. Stops tighter than about 1x the 5m ATR are usually noise-stopped; fees are about 0.03-0.08% of notional per round trip.
 - size_mult scales the risk taken (1.0 = standard, up to 1.5 for the best setups, down to 0.3 for marginal ones).
 - You cannot exceed the hard limits listed in the input; they are enforced after you.
 Reply with one JSON object only:
@@ -34,7 +34,7 @@ Reply with one JSON object only:
 
 const featureDocs = Object.entries(FEATURES).map(([k, v]) => `  ${k}: ${v}`).join('\n');
 
-const EVOLVE_SYSTEM = `You are the strategy researcher of an automated high-leverage crypto perpetual-futures trading system. You invent and refine rule-based strategies ("genomes"). Every genome you propose is backtested on recent data with fees and slippage, split into in-sample and out-of-sample halves; only genomes profitable on both go live. You see the results next round, so treat this as an iterative research loop.
+const EVOLVE_SYSTEM = `You are the strategy researcher of an automated high-leverage crypto perpetual-futures trading system. You invent and refine rule-based strategies ("genomes"). Every genome you propose is backtested on recent data with fees and slippage, split into in-sample and out-of-sample halves. Genomes profitable on both then trade on paper against live prices (the "forward test"), and only those that also make money there get real capital. You see the results next round, so treat this as an iterative research loop.
 
 A genome is JSON:
 {"name": "short_snake_case", "description": "one sentence on the edge it exploits", "timeframe": ${TFS.map(t => `"${t}"`).join(' | ')},
@@ -49,7 +49,9 @@ Features (computed per bar on the genome's timeframe):
 ${featureDocs}
 
 What makes a genome survive:
-- Results are measured in R (profit divided by the risk to the stop) AFTER costs of about 0.13% of notional per round trip. A stop of 0.4% therefore costs ~0.33R per trade before the market moves at all: very tight stops need a very high edge. Scalps on 5m rarely survive costs; prefer wider stops and larger targets, or the 15m/1h timeframes.
+- Results are measured in R (profit divided by the risk to the stop) AFTER costs. The input gives the cost of each leg in % of notional (requirements.costs_pct_of_notional: entry, tp = exit at the target, stop = exit at the stop or on time-out) and how entries are filled (requirements.entry). A losing trade pays entry + stop: with a 0.4% stop and 0.08% of costs that is 0.2R gone before the market moves, so very tight stops need a very high edge. Prefer wider stops and larger targets, or the 15m/1h timeframes.
+- With limit entries a signal only becomes a trade if price comes back to the signal bar's close. Breakout-style signals that run away immediately are mostly missed, and the fills you do get are the ones where price moved against you first — design for that (pullback entries, mean reversion, continuation after a pause).
+- The scoreboard shows each genome's forward_test verdict. "failed" means it passed the backtest but lost on live prices: treat that family as over-fitted and move away from it. "proven" genomes are the ones to learn from.
 - It must trade often enough to be judged (the input states the minimum trade count across all coins) — conditions that are too strict never trigger.
 - Robust logic beats fitted thresholds. Prefer round, explainable thresholds and a clear market rationale (trend continuation, exhaustion, volatility expansion, mean reversion in ranges, breakout after compression...).
 - Study the scoreboard: mutate what works (tighten a filter, change timeframe, adjust the stop/target ratio), drop what fails, and try at least a couple of genuinely different ideas each round. Do not resubmit rejected genomes unchanged.

@@ -49,6 +49,7 @@ export class HLWs {
       this.lastMsg = Date.now();
       let m; try { m = JSON.parse(ev.data); } catch { return; }
       const d = m.data;
+      if (m.channel === 'error') { this.errors = (this.errors || 0) + 1; if (Date.now() - (this.lastErrLog || 0) > 60e3) { this.lastErrLog = Date.now(); log('ws', `server rejected a request: ${String(d).slice(0, 200)}`, 'warn'); } return; }
       let key = m.channel;
       if (m.channel === 'candle') key = `candle:${d.s}:${d.i}`;
       else if (m.channel === 'userFills') key = `userFills:${String(d.user).toLowerCase()}`;
