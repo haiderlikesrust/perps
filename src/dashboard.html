@@ -154,18 +154,25 @@
   .cellbar { min-width: 112px; } .cellbar .meter { margin-top: 5px; }
 
   /* settings */
-  .sgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 6px 36px; }
-  .sgroup h3 { margin: 14px 0 4px; font-size: 12px; font-weight: 600; color: var(--text-2); }
-  .set { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+  .swrap { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 32px; align-items: start; }
+  .snav { display: grid; gap: 2px; position: sticky; top: 96px; } .snav .search { width: 100%; margin-bottom: 10px; }
+  .snav button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px; background: none; color: var(--text-2); text-align: left; transition: background .12s, color .12s; }
+  .snav button:hover { background: rgba(255,255,255,.035); color: var(--text); } .snav button.on { background: var(--accent-soft); color: var(--text); }
+  .snav button i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; } .snav button .badge { margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .spanel { max-width: 760px; min-width: 0; } .spanel h3 { margin: 0 0 3px; font-size: 16px; font-weight: 630; letter-spacing: -.01em; } .spanel h3:not(:first-child) { margin-top: 28px; }
+  .spanel .sdesc { margin: 0 0 10px; color: var(--muted); } .spanel .sdesc + .set, .spanel h3 + .set { border-top: 0; }
+  @media (max-width: 900px) { .swrap { grid-template-columns: minmax(0, 1fr); gap: 18px; } .snav { position: static; display: flex; flex-wrap: wrap; gap: 6px; } .snav .search { flex-basis: 100%; margin-bottom: 4px; } .snav button { width: auto; background: var(--inset); padding: 6px 11px; } .snav button .badge { display: none; } }
+  .set { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
   .set .sl { min-width: 0; } .set .sl small { display: block; color: var(--muted); font-size: 11.5px; line-height: 1.35; }
   .set .sv { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; white-space: nowrap; }
   .set input[type=number], .set select { font: inherit; color: var(--text); background: var(--inset); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; width: 92px; outline: none; font-variant-numeric: tabular-nums; text-align: right; }
   .set select { width: auto; text-align: left; } .set input:focus, .set select:focus { border-color: rgba(154,167,255,.5); }
-  .set.changed .sl b { color: var(--accent); } .set .sl b { font-weight: 500; }
+  .set .sl b { font-weight: 500; font-size: 14px; } .set.draft .sl b::after { content: 'unsaved'; margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 500; }
   .set input[type=checkbox] { appearance: none; width: 34px; height: 20px; border-radius: 20px; background: rgba(255,255,255,.1); position: relative; cursor: pointer; transition: background .15s; margin: 0; }
   .set input[type=checkbox]::after { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--text-2); transition: transform .15s, background .15s; }
   .set input[type=checkbox]:checked { background: var(--accent); } .set input[type=checkbox]:checked::after { transform: translateX(14px); background: #0e1014; }
-  .sbar { display: flex; align-items: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; } .sbar .msg { color: var(--muted); font-size: 12.5px; } .sbar .msg.err { color: var(--bad); }
+  .sbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; position: sticky; bottom: 0; margin-top: 18px; padding: 14px 0 4px; background: var(--panel); border-top: 1px solid var(--line); } .sbar .msg { color: var(--muted); font-size: 12.5px; } .sbar .msg.err { color: var(--bad); }
+  .sbar .btn:disabled { opacity: .4; cursor: default; pointer-events: none; }
 
   /* trade chart */
   #cmodal { position: fixed; inset: 0; background: rgba(8,9,12,.7); display: none; place-items: center; z-index: 15; padding: 20px; } #cmodal.on { display: grid; }
@@ -251,19 +258,22 @@ const rules = list => (list && list.length ? list.map(c => `<span class="rule">$
 
 // ---------------------------------------------------------------- state
 let S = null, curve = [], curveAt = 0, offline = false;
-const ui = { view: (location.hash || '#overview').slice(1), range: 24, feed: 'all', open: new Set(), logLevel: 'all', logQ: '', mouseX: null, wide: 0, labSort: 'edge' };
+const ui = { view: (location.hash || '#overview').slice(1), range: 24, feed: 'all', open: new Set(), logLevel: 'all', logQ: '', mouseX: null, wide: 0, labSort: 'edge', setGroup: 0, setQ: '' };
 const VIEWS = [
   ['overview', 'Overview', '<path d="M3 13h4v8H3zM10 3h4v18h-4zM17 9h4v12h-4z"/>'],
   ['positions', 'Positions', '<path d="M3 17l5-6 4 4 8-10"/><path d="M15 5h5v5"/>'],
+  ['risk', 'Risk', '<path d="M12 3l7 3v5.5c0 4.3-2.9 7.6-7 9.5-4.1-1.9-7-5.2-7-9.5V6z"/><path d="M9.2 12.2l2 2 3.6-4"/>'],
   ['strategies', 'Strategies', '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5V14a4 4 0 004 4h5.5M18 15.5V10a4 4 0 00-4-4H8.5"/>'],
   ['lab', 'Lab', '<path d="M9 3h6M10 3v6.2L4.8 18a2 2 0 001.7 3h11a2 2 0 001.7-3L14 9.2V3"/><path d="M7.5 14.5h9"/>'],
   ['ai', 'AI', '<path d="M12 3l2.2 5.2L19.5 10l-5.3 1.8L12 17l-2.2-5.2L4.5 10l5.3-1.8z"/><path d="M19 16l.8 1.8L21.5 18.5l-1.7.7L19 21l-.8-1.8-1.7-.7 1.7-.7z"/>'],
   ['news', 'News', '<path d="M4 5h13v14H6a2 2 0 01-2-2z"/><path d="M17 9h3v8a2 2 0 01-2 2M8 9h5M8 13h5"/>'],
   ['whales', 'Whales', '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.5 3.5-5.5 7-5.5s6.2 2 7 5.5"/>'],
   ['market', 'Market', '<path d="M4 20V10M9 20V4M14 20v-7M19 20V8"/>'],
+  ['settings', 'Settings', '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>'],
   ['system', 'System', '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>'],
 ];
-const SECTIONS = { overview: 'Trading', strategies: 'Strategies', ai: 'Signals', system: 'Bot' };
+const SECTIONS = { overview: 'Trading', strategies: 'Strategies', ai: 'Signals', settings: 'Bot' };
+const KEYS = '1234567890';
 if (!VIEWS.some(v => v[0] === ui.view)) ui.view = 'overview';
 const GROUPS = { all: null, trades: ['trade'], signals: ['signal', 'scan'], ai: ['ai'], lab: ['lab', 'evolve'], news: ['news'], whales: ['whale', 'wallets'], risk: ['risk'] };
 
@@ -313,11 +323,12 @@ const SKELETON = {
     ${card('s4', 'Their combined book', slot('book', 'scroll tall'), '<span class="hint">net exposure</span>', 'flush')}
     ${card('', 'Position changes', slot('moves', 'scroll'), '<span class="hint">large moves can be copied</span>')}</div>`,
   market: () => `<div class="grid">${slot('regime', 'kpis')}${card('', 'Tracked markets', slot('universe', 'scroll tall'), slot('unihint', 'hint'), 'flush')}</div>`,
-  system: () => `<div class="grid">${card('s4', 'Connections', slot('health', 'rows'), '')}
-    ${card('s4', 'Risk limits in use', slot('gauges'), '')}
-    ${card('s4', 'Rules in force', slot('limits', 'rows'), '<span class="hint">the AI cannot override these</span>')}
-    ${card('', 'Settings', '<div id="settings"><div class="empty">Loading…</div></div>', '<span class="hint">changes apply at once, no restart · paper / testnet / live can only be switched in config.js</span>')}
-    ${card('', 'Backups', slot('backup', 'rows'), '<span class="grow"></span><button class="btn sm" data-act="snapshot">Snapshot now</button><a class="btn sm" href="/api/backup" download>Download everything</a>')}
+  risk: () => `<div class="grid">${slot('riskkpis', 'kpis')}
+    ${card('s7', 'Limits in use', slot('gauges'), '<span class="hint">how close the bot is to each limit right now</span>')}
+    ${card('s5', 'Rules in force', slot('limits', 'rows'), '<span class="hint">the AI cannot override these · <a href="#settings" style="color:var(--accent)">change them in Settings</a></span>')}</div>`,
+  settings: () => `<div class="grid"><section class="card"><div id="settings"><div class="empty">Loading…</div></div></section></div>`,
+  system: () => `<div class="grid">${card('s5', 'Connections', slot('health', 'rows'), '')}
+    ${card('s7', 'Backups', slot('backup', 'rows'), '<span class="grow"></span><button class="btn sm" data-act="snapshot">Snapshot now</button><a class="btn sm" href="/api/backup" download>Download everything</a>')}
     ${card('', 'Log', slot('log', 'scroll tall log'), `<span class="grow"></span><div class="seg" data-slot="loglevel"></div><input class="search" id="logq" placeholder="Filter…" autocomplete="off">`)}</div>`,
 };
 
@@ -328,7 +339,7 @@ function mount() {
   const q = $('logq'); if (q) { q.value = ui.logQ; q.oninput = () => { ui.logQ = q.value; render(); }; }
   const c = $('chart'); if (c) { c.onmousemove = ev => { ui.mouseX = ev.clientX; hover(); }; c.onmouseleave = () => { ui.mouseX = null; hover(); }; }
   if (ui.view === 'overview') loadCurve(true);
-  if (ui.view === 'system') loadSettings();
+  if (ui.view === 'settings') loadSettings();
   render();
 }
 
@@ -461,7 +472,7 @@ const RENDER = {
       row('Paper tests', `${s.shadow.open.length} running`, `${s.strategies.filter(x => x.forward).reduce((a, x) => a + x.forward.total, 0)} strategy trades scored so far`, s.shadow.open.length ? 'good' : ''),
       row('AI', !s.ai.enabled ? 'off — no key' : d.aiBusy ? `thinking (${d.aiBusy})` : s.ai.usdToday >= s.ai.budget ? 'budget used up' : 'ready', s.ai.enabled ? `${usd(s.ai.usdToday, 3)} of ${usd(s.ai.budget, 0)} today · ${s.ai.callsToday} calls` : 'rules only', !s.ai.enabled ? 'warn' : d.aiBusy ? 'busy' : s.ai.usdToday >= s.ai.budget ? 'warn' : 'good'),
       row('Position review', !s.ai.enabled ? 'off' : !s.positions.length ? 'nothing to review' : d.nextReviewAt > now() ? `in ${until(d.nextReviewAt)}` : 'due', '', s.ai.enabled && s.positions.length ? 'good' : ''),
-      row('Strategy lab', !s.lab.enabled ? 'off' : s.lab.running ? 'building a batch…' : `${s.lab.candidates.length} on paper`, s.lab.enabled ? `${N(s.lab.stats.tested).toLocaleString('en-US')} built · ${s.lab.stats.graduated} graduated${s.lab.nextRoundAt > now() ? ` · next batch in ${until(s.lab.nextRoundAt)}` : ''}` : 'turn it on under System → Settings', !s.lab.enabled ? '' : s.lab.running ? 'busy' : 'good'),
+      row('Strategy lab', !s.lab.enabled ? 'off' : s.lab.running ? 'building a batch…' : `${s.lab.candidates.length} on paper`, s.lab.enabled ? `${N(s.lab.stats.tested).toLocaleString('en-US')} built · ${s.lab.stats.graduated} graduated${s.lab.nextRoundAt > now() ? ` · next batch in ${until(s.lab.nextRoundAt)}` : ''}` : 'turn it on in Settings', !s.lab.enabled ? '' : s.lab.running ? 'busy' : 'good'),
       row('Strategy research', d.evolving ? 'running now…' : d.nextEvolveAt > now() ? `in ${until(d.nextEvolveAt)}` : d.nextEvolveAt ? 'due' : 'off', `generation ${s.generation}`, d.evolving ? 'busy' : 'good'),
       row('Orders', d.working || d.queue ? `working · ${d.queue} queued` : s.pending.length ? `${s.pending.length} waiting to fill` : 'idle', isPaused(s) ? 'new entries are paused' : s.entry.mode === 'limit' ? `limit entries · ${s.entry.stats.filled} filled, ${s.entry.stats.missed} missed` : 'market entries', d.working || d.queue ? 'busy' : isPaused(s) ? 'warn' : 'good'),
     ].join(''));
@@ -538,7 +549,7 @@ const RENDER = {
     ];
     const mx = Math.log10(Math.max(10, st.tested) + 1);
     put('labfunnel', `<div class="funnel" role="img" aria-label="How many strategies made it through each stage">${steps.map(([l, v, sub]) => `<div class="fstep"><div class="fl">${l}</div><div class="fv">${num(v)}</div><div class="fs">${sub}</div><div class="fb" title="Bar length on a logarithmic scale"><i style="width:${v > 0 ? Math.max(3, (Math.log10(v + 1) / mx) * 100).toFixed(0) : 0}%"></i></div></div>`).join('')}</div>`);
-    put('labhint', !L.enabled ? 'switched off — turn it on under System → Settings' : L.running ? 'building a batch now…' : L.candidates.length >= L.slots ? `all ${L.slots} paper slots are busy · a slot frees up when a candidate graduates or is dropped` : L.nextRoundAt > now() ? `next batch in ${until(L.nextRoundAt)} · free, no AI calls` : 'next batch due');
+    put('labhint', !L.enabled ? 'switched off — turn it on in Settings' : L.running ? 'building a batch now…' : L.candidates.length >= L.slots ? `all ${L.slots} paper slots are busy · a slot frees up when a candidate graduates or is dropped` : L.nextRoundAt > now() ? `next batch in ${until(L.nextRoundAt)} · free, no AI calls` : 'next batch due');
 
     const SORT = { edge: ['Clearest edge', (a, b) => (b.paper.n ? 1 : 0) - (a.paper.n ? 1 : 0) || b.paper.t - a.paper.t || b.bt.t - a.bt.t], trades: ['Most trades', (a, b) => b.paper.n - a.paper.n || b.paper.t - a.paper.t], backtest: ['Best backtest', (a, b) => b.bt.t - a.bt.t], newest: ['Newest', (a, b) => b.createdAt - a.createdAt] };
     put('labsort', `<div class="seg">${Object.entries(SORT).map(([k, v]) => `<button data-act="labsort" data-v="${k}" class="${ui.labSort === k ? 'on' : ''}">${v[0]}</button>`).join('')}</div>`);
@@ -627,9 +638,10 @@ const RENDER = {
       u.whalesLong || u.whalesShort ? `<span class="pos">${u.whalesLong}▲</span> <span class="neg">${u.whalesShort}▼</span>` : '<span class="mut">—</span>']), s.ready ? 'No markets tracked.' : 'Loading market history…'));
   },
 
+  settings() { /* drawn once by drawSettings(), so typing is never overwritten by the live refresh */ },
+
   system(s) {
-    const h = s.health, L = s.risk.limits, d = s.doing, X = s.risk.exposure;
-    const day = s.dayStartEquity ? (s.equity / s.dayStartEquity - 1) * 100 : 0, dd = s.peakEquity ? (1 - s.equity / s.peakEquity) * 100 : 0;
+    const h = s.health, d = s.doing;
     put('health', [
       row('Hyperliquid', h.exchange.up ? 'connected' : 'reconnecting…', `${h.exchange.subs} live feeds · last message ${ago(h.exchange.lastMsgAt)} ago`, h.exchange.up ? 'good' : 'warn'),
       row('News feeds', !h.news.enabled ? 'off' : h.news.pushUp ? 'connected' : 'reconnecting…', `${Object.values(h.news.sources || {}).filter(x => x.ok).length} of ${Object.keys(h.news.sources || {}).length} polled sources ok`, h.news.pushUp ? 'good' : 'warn'),
@@ -637,6 +649,25 @@ const RENDER = {
       row('AI', s.ai.enabled ? (s.ai.failures >= 3 ? 'failing' : 'ok') : 'no key', s.ai.enabled ? `${s.ai.callsToday} calls today` : 'running on rules only', s.ai.enabled ? (s.ai.failures >= 3 ? 'bad' : 'good') : 'warn'),
       row('Bot', s.ready ? 'running' : 'starting', `up ${ago(s.startedAt)} · ${s.mode} mode · ${d.queue} queued`, s.ready ? 'good' : 'busy'),
     ].join(''));
+    put('backup', [row('Daily snapshot', s.backup.last ? esc(s.backup.last) : 'none yet', s.backup.last ? `${s.backup.count} kept in data/backups · journal, strategies, paper tests and settings` : 'made automatically once a day', s.backup.last ? 'good' : ''),
+      row('Download everything', 'one JSON file', 'every trade, the equity curve, strategies, paper-test records and settings — no keys or passwords'),
+      row('Off-site copies', 'not set up', 'snapshots live on the same disk as the bot; download the file now and then, or add a volume backup in Dokploy', 'warn')].join(''));
+    put('loglevel', [['all', 'All'], ['warn', 'Warnings'], ['error', 'Errors']].map(([k, l]) => `<button data-act="loglevel" data-v="${k}" class="${ui.logLevel === k ? 'on' : ''}">${l}</button>`).join(''));
+    const q = ui.logQ.trim().toLowerCase();
+    const rows = s.logs.filter(l => (ui.logLevel === 'all' || l.level === ui.logLevel || (ui.logLevel === 'warn' && l.level === 'error')) && (!q || `${l.tag} ${l.msg}`.toLowerCase().includes(q))).reverse();
+    put('log', rows.length ? rows.map(l => `<div class="${l.level}"><span class="t">${hms(l.ts)}</span> [${esc(l.tag)}] ${esc(l.msg)}</div>`).join('') : empty('No matching lines.'));
+  },
+
+  risk(s) {
+    const L = s.risk.limits, X = s.risk.exposure;
+    const day = s.dayStartEquity ? (s.equity / s.dayStartEquity - 1) * 100 : 0, dd = s.peakEquity ? (1 - s.equity / s.peakEquity) * 100 : 0;
+    const net = s.equity ? Math.abs(X.netUsd) / s.equity : 0;
+    put('riskkpis', [
+      ['At risk right now', usd(s.risk.openRisk), s.positions.length ? `lost if every stop is hit · ${s.equity ? ((s.risk.openRisk / s.equity) * 100).toFixed(1) : 0}% of equity` : 'no open positions'],
+      ['Today', sg(day, 2, '%'), `trading stops for the day at −${L.dailyLossLimitPct}%`],
+      ['Below the peak', `${dd.toFixed(1)}%`, `everything is closed at −${L.maxDrawdownPct}%`],
+      ['Net exposure', `${net.toFixed(1)}×${X.netUsd > 0 ? ' long' : X.netUsd < 0 ? ' short' : ''}`, `limit ${L.maxNetExposureX}× equity · ${X.longs} long, ${X.shorts} short`],
+    ].map(([l, v, sub]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`).join(''));
     const g = (label, right, v, max, tone) => `<div class="gauge"><div class="gl"><span>${label}</span><span>${right}</span></div>${meter(v, max, tone)}</div>`;
     put('gauges', [
       g('Daily loss', `${Math.max(0, -day).toFixed(1)}% of ${L.dailyLossLimitPct}%`, Math.max(0, -day), L.dailyLossLimitPct),
@@ -648,14 +679,7 @@ const RENDER = {
       g('Losses in a row', `${s.risk.lossStreak} of ${L.lossStreakPause.losses}`, s.risk.lossStreak, L.lossStreakPause.losses),
       s.risk.cooldowns.length ? `<div class="gauge"><div class="gl"><span>Resting after a trade</span></div><div style="margin-top:6px">${s.risk.cooldowns.map(c => chip(`${esc(c.coin)} ${until(c.until)}`)).join(' ')}</div></div>` : '',
     ].join(''));
-    put('backup', [row('Daily snapshot', s.backup.last ? esc(s.backup.last) : 'none yet', s.backup.last ? `${s.backup.count} kept in data/backups · journal, strategies, paper tests and settings` : 'made automatically once a day', s.backup.last ? 'good' : ''),
-      row('Download everything', 'one JSON file', 'every trade, the equity curve, strategies, paper-test records and settings — no keys or passwords'),
-      row('Off-site copies', 'not set up', 'snapshots live on the same disk as the bot; download the file now and then, or add a volume backup in Dokploy', 'warn')].join(''));
     put('limits', [row('Entry orders', s.entry.mode === 'limit' ? 'limit (maker fee)' : 'market', s.entry.mode === 'limit' ? 'news trades still go in at market' : ''), row('Leverage', `up to ${L.maxLeverage}×`), row('Risk per trade', `${L.riskPerTradePct}% of equity`), row('Same direction', `at most ${L.maxSameSidePositions} positions`), row('Net exposure', `at most ${L.maxNetExposureX}× equity`), row('Stop distance', `${L.minStopPct}% – ${L.maxStopPct}%`), row('Stop to entry at', `+${L.breakevenAtR}R`), row('Trailing stop', `from +${L.trailStartR}R, ${L.trailDistR}R behind`), row('Rest per market', `${L.coinCooldownMin} min after closing`), row('Pause after', `${L.lossStreakPause.losses} losses for ${L.lossStreakPause.minutes} min`), row('Stop for the day at', `−${L.dailyLossLimitPct}%`), row('Close everything at', `−${L.maxDrawdownPct}% from peak`)].join(''));
-    put('loglevel', [['all', 'All'], ['warn', 'Warnings'], ['error', 'Errors']].map(([k, l]) => `<button data-act="loglevel" data-v="${k}" class="${ui.logLevel === k ? 'on' : ''}">${l}</button>`).join(''));
-    const q = ui.logQ.trim().toLowerCase();
-    const rows = s.logs.filter(l => (ui.logLevel === 'all' || l.level === ui.logLevel || (ui.logLevel === 'warn' && l.level === 'error')) && (!q || `${l.tag} ${l.msg}`.toLowerCase().includes(q))).reverse();
-    put('log', rows.length ? rows.map(l => `<div class="${l.level}"><span class="t">${hms(l.ts)}</span> [${esc(l.tag)}] ${esc(l.msg)}</div>`).join('') : empty('No matching lines.'));
   },
 };
 
@@ -722,31 +746,59 @@ function drawChart() {
 }
 
 // ---------------------------------------------------------------- settings (rendered once; typing never gets overwritten by the live refresh)
-let SET = null;
+let SET = null, DRAFT = {};
 async function loadSettings() {
   try { const r = await fetch('/api/settings', { cache: 'no-store' }); if (r.ok) { SET = await r.json(); drawSettings(); } } catch { /* shown as Loading… until the next visit */ }
 }
+const setItems = () => SET.groups.flatMap(g => g.items);
+const showVal = v => (typeof v === 'boolean' ? (v ? 'on' : 'off') : Number.isNaN(v) ? 'empty' : v);
+/** The page shell is built once; only the group list, the visible group and the save bar are repainted. */
 function drawSettings(msg = '', err = false) {
   const el = $('settings'); if (!el || !SET) return;
-  const input = i => i.type === 'bool' ? `<input type="checkbox" data-key="${i.key}" ${i.value ? 'checked' : ''} aria-label="${esc(i.label)}">`
-    : i.type === 'enum' ? `<select data-key="${i.key}" aria-label="${esc(i.label)}">${i.options.map(o => `<option value="${esc(o)}" ${o === i.value ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`
-    : `<input type="number" data-key="${i.key}" value="${i.value}" min="${i.min}" max="${i.max}" step="${i.step}" aria-label="${esc(i.label)}">`;
-  const show = v => (typeof v === 'boolean' ? (v ? 'on' : 'off') : v);
-  el.innerHTML = `<div class="sgrid">${SET.groups.map(g => `<div class="sgroup"><h3>${esc(g.group)}</h3>${g.items.map(i => `<div class="set ${i.value !== i.default ? 'changed' : ''}" data-row="${i.key}">
-      <div class="sl"><b>${esc(i.label)}</b><small>${esc(i.help || '')}${i.value !== i.default ? `${i.help ? ' ' : ''}Changed — config.js says ${esc(show(i.default))}. <a href="#" data-act="resetone" data-key="${i.key}">Put back</a>` : ''}</small></div>
-      <div class="sv">${input(i)}${i.unit ? `<span>${esc(i.unit)}</span>` : ''}</div></div>`).join('')}</div>`).join('')}</div>
-    <div class="sbar"><button class="btn primary" data-act="savesettings">Save changes</button><button class="btn" data-act="discardsettings">Discard</button><span class="msg ${err ? 'err' : ''}" id="smsg">${esc(msg)}</span></div>`;
-  el.oninput = () => { const n = Object.keys(pendingSettings()).length; $('smsg').className = 'msg'; $('smsg').textContent = n ? `${n} unsaved change${n === 1 ? '' : 's'}` : ''; };
-}
-function pendingSettings() {
-  const out = {};
-  for (const i of SET.groups.flatMap(g => g.items)) {
-    const el = document.querySelector(`#settings [data-key="${i.key}"]`); if (!el) continue;
-    const v = i.type === 'bool' ? el.checked : i.type === 'enum' ? el.value : el.value === '' ? NaN : +el.value;
-    if (v !== i.value) out[i.key] = v;
+  if (!$('sbody')) {
+    el.innerHTML = `<div class="swrap"><div class="snav"><input class="search" id="setq" placeholder="Find a setting…" autocomplete="off" aria-label="Find a setting"><div id="sgroups" style="display:contents"></div></div>
+      <div class="spanel"><div id="sbody"></div><div class="sbar" id="sbar"></div></div></div>`;
+    $('setq').value = ui.setQ;
+    $('setq').oninput = ev => { ui.setQ = ev.target.value; paintSettings(); };
+    $('sbody').addEventListener('input', ev => {
+      const key = ev.target.dataset.key, i = key && setItems().find(x => x.key === key); if (!i) return;
+      const v = i.type === 'bool' ? ev.target.checked : i.type === 'enum' ? ev.target.value : ev.target.value === '' ? NaN : +ev.target.value;
+      if (v === i.value) delete DRAFT[key]; else DRAFT[key] = v;
+      ev.target.closest('.set').classList.toggle('draft', key in DRAFT);
+      paintSettingsBar(); paintSettingsGroups();
+    });
   }
-  return out;
+  paintSettings(msg, err);
 }
+function paintSettingsGroups() {
+  const q = ui.setQ.trim();
+  $('sgroups').innerHTML = SET.groups.map((g, k) => `<button data-act="setgroup" data-v="${k}" class="${!q && ui.setGroup === k ? 'on' : ''}">${esc(g.group)}${g.items.some(i => i.key in DRAFT) ? '<i title="Unsaved changes in this group"></i>' : ''}<span class="badge">${g.items.length}</span></button>`).join('');
+}
+function paintSettingsBar(msg = '', err = false) {
+  const n = Object.keys(DRAFT).length;
+  $('sbar').innerHTML = `<button class="btn primary" data-act="savesettings" ${n ? '' : 'disabled'}>Save ${n ? `${n} change${n === 1 ? '' : 's'}` : 'changes'}</button><button class="btn" data-act="discardsettings" ${n ? '' : 'disabled'}>Discard</button>
+    <span class="msg ${err ? 'err' : ''}">${esc(msg || (n ? 'Nothing is applied until you save.' : 'Changes apply at once, no restart. Paper / testnet / live can only be switched in config.js.'))}</span>`;
+}
+function paintSettings(msg = '', err = false) {
+  if (!$('sbody')) return;
+  const val = i => (i.key in DRAFT ? DRAFT[i.key] : i.value);
+  const input = i => { const v = val(i); return i.type === 'bool' ? `<input type="checkbox" data-key="${i.key}" ${v ? 'checked' : ''} aria-label="${esc(i.label)}">`
+    : i.type === 'enum' ? `<select data-key="${i.key}" aria-label="${esc(i.label)}">${i.options.map(o => `<option value="${esc(o)}" ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`
+    : `<input type="number" data-key="${i.key}" value="${Number.isNaN(v) ? '' : v}" min="${i.min}" max="${i.max}" step="${i.step}" aria-label="${esc(i.label)}">`; };
+  const one = i => `<div class="set ${i.key in DRAFT ? 'draft' : ''}" data-row="${i.key}">
+      <div class="sl"><b>${esc(i.label)}</b><small>${esc(i.help || '')}${i.type === 'number' ? `${i.help ? ' ' : ''}Allowed: ${i.min} to ${i.max}.` : ''}${i.value !== i.default ? ` Changed from ${esc(showVal(i.default))}. <a href="#" data-act="resetone" data-key="${i.key}" style="color:var(--accent)">Put back</a>` : ''}</small></div>
+      <div class="sv">${input(i)}${i.unit ? `<span>${esc(i.unit)}</span>` : ''}</div></div>`;
+  const q = ui.setQ.trim().toLowerCase();
+  if (q) {
+    const hits = SET.groups.map(g => ({ g, items: g.items.filter(i => `${i.label} ${i.help || ''} ${g.group}`.toLowerCase().includes(q)) })).filter(x => x.items.length);
+    $('sbody').innerHTML = hits.length ? hits.map(x => `<h3>${esc(x.g.group)}</h3>${x.items.map(one).join('')}`).join('') : empty(`No setting matches “${ui.setQ.trim()}”.`);
+  } else {
+    const g = SET.groups[ui.setGroup] || SET.groups[0];
+    $('sbody').innerHTML = `<h3>${esc(g.group)}</h3><p class="sdesc">${esc(g.desc || '')}</p>${g.items.map(one).join('')}`;
+  }
+  paintSettingsGroups(); paintSettingsBar(msg, err);
+}
+const pendingSettings = () => ({ ...DRAFT });
 async function postSettings(body, okText) {
   try {
     const r = await fetch('/api/settings', { method: 'POST', headers: { 'x-requested-by': 'perpy', 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -754,13 +806,14 @@ async function postSettings(body, okText) {
     const out = await r.json();
     if (out.groups) SET.groups = out.groups;
     if (!r.ok) { drawSettings((out.errors || ['That did not work.']).join(' · '), true); return; }
+    for (const k of [...Object.keys(body.changes || {}), ...(body.reset || [])]) delete DRAFT[k];
     drawSettings(out.changed.length ? okText(out.changed.length) : 'Nothing changed.'); toast(out.changed.length ? okText(out.changed.length) : 'Nothing changed.'); load();
   } catch { toast('The bot is not reachable.'); }
 }
 async function saveSettings() {
   const ch = pendingSettings(), keys = Object.keys(ch);
   if (!keys.length) return toast('No changes to save.');
-  const items = SET.groups.flatMap(g => g.items), names = keys.map(k => { const i = items.find(x => x.key === k); return `${i.label}: ${i.value === true ? 'on' : i.value === false ? 'off' : i.value} → ${ch[k] === true ? 'on' : ch[k] === false ? 'off' : ch[k]}`; });
+  const items = setItems(), names = keys.map(k => { const i = items.find(x => x.key === k); return `${i.label}: ${showVal(i.value)} → ${showVal(ch[k])}`; });
   if (!(await ask(`Apply ${keys.length} change${keys.length === 1 ? '' : 's'}?`, `${names.join(' · ')}. The bot uses the new values from its next decision${S && S.mode === 'live' ? ' — with real money' : ''}.`, 'Apply'))) return;
   postSettings({ changes: ch }, n => `${n} setting${n === 1 ? '' : 's'} applied.`);
 }
@@ -770,7 +823,7 @@ function render() {
   const s = S;
   const navHtml = VIEWS.map(([id, label, icon]) => {
     const badge = !s ? '' : id === 'positions' ? s.positions.length || '' : id === 'strategies' ? s.strategies.filter(x => x.status === 'active').length : id === 'whales' ? s.whales.following || '' : id === 'lab' ? s.lab.candidates.length || '' : '';
-    return `${SECTIONS[id] ? `<div class="ns">${SECTIONS[id]}</div>` : ''}<button data-act="view" data-v="${id}" class="${ui.view === id ? 'on' : ''}" title="${label} — press ${VIEWS.findIndex(v => v[0] === id) + 1}"><svg viewBox="0 0 24 24">${icon}</svg>${label}<span class="badge">${badge}</span></button>`;
+    return `${SECTIONS[id] ? `<div class="ns">${SECTIONS[id]}</div>` : ''}<button data-act="view" data-v="${id}" class="${ui.view === id ? 'on' : ''}" title="${label}${KEYS[VIEWS.findIndex(v => v[0] === id)] ? ` — press ${KEYS[VIEWS.findIndex(v => v[0] === id)]}` : ''}"><svg viewBox="0 0 24 24">${icon}</svg>${label}<span class="badge">${badge}</span></button>`;
   }).join('');
   if (painted.get('#nav') !== navHtml) { $('nav').innerHTML = navHtml; painted.set('#nav', navHtml); }
   if (!s) return;
@@ -831,7 +884,7 @@ const ACT = {
   toggle: el => { const id = el.dataset.id; ui.open.has(id) ? ui.open.delete(id) : ui.open.add(id); render(); },
   pause: () => (S && isPaused(S) ? cmd('resume', null, 'Entries resumed.') : cmd('pause', null, 'New entries paused. Open positions keep their stops.')),
   evolve: () => cmd('evolve', null, 'Research round started — watch the Strategies page.'),
-  labround: () => (S && S.lab.running ? toast('A batch is already being built.') : S && !S.lab.enabled ? toast('The strategy lab is switched off (System → Settings).') : cmd('labround', null, 'Building a new batch of strategies…')),
+  labround: () => (S && S.lab.running ? toast('A batch is already being built.') : S && !S.lab.enabled ? toast('The strategy lab is switched off (see Settings).') : cmd('labround', null, 'Building a new batch of strategies…')),
   labsort: el => { ui.labSort = el.dataset.v; render(); },
   flatten: async () => { if (S && !S.positions.length && !S.pending.length) return toast('There are no open positions or orders.'); if (await ask('Close every position?', 'All open positions are closed at the market price right now, and orders waiting to fill are cancelled.', 'Close all')) cmd('flatten', null, 'Closing all positions…'); },
   close: async el => { const c = el.dataset.coin; if (await ask(`Close ${c}?`, 'The position is closed at the market price right now.', 'Close position')) cmd('close', c, `Closing ${c}…`); },
@@ -840,7 +893,8 @@ const ACT = {
   closechart: () => closeChart(),
   snapshot: () => cmd('backup', null, 'Snapshot saved in data/backups.'),
   savesettings: () => saveSettings(),
-  discardsettings: () => drawSettings(),
+  discardsettings: () => { DRAFT = {}; drawSettings(); },
+  setgroup: el => { ui.setGroup = +el.dataset.v; ui.setQ = ''; if ($('setq')) $('setq').value = ''; paintSettings(); window.scrollTo(0, 0); },
   resetone: el => postSettings({ reset: [el.dataset.key] }, () => 'Put back to the config.js value.'),
   signout: async () => { await fetch('/api/logout', { method: 'POST', headers: { 'x-requested-by': 'perpy' } }).catch(() => {}); location.replace('/login'); },
 };
@@ -855,7 +909,7 @@ document.addEventListener('keydown', ev => {
   if (ev.key === 'Escape' && CH && !$('modal').classList.contains('on')) return closeChart();
   // 1–9 switch pages, unless the user is typing or a dialog is open.
   if (ev.ctrlKey || ev.metaKey || ev.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(ev.target.tagName) || CH || $('modal').classList.contains('on')) return;
-  const v = VIEWS[+ev.key - 1];
+  const v = ev.key.length === 1 ? VIEWS[KEYS.indexOf(ev.key)] : null;
   if (v && v[0] !== ui.view) { ui.view = v[0]; history.replaceState(null, '', `#${ui.view}`); mount(); window.scrollTo(0, 0); }
 });
 window.addEventListener('resize', () => { if (ui.view === 'overview') { painted.delete('chart'); render(); } if (CH) drawChart(); });

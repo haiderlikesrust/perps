@@ -9,21 +9,21 @@ const B = (key, label, help) => ({ key, label, type: 'bool', help });
 const E = (key, label, options, help) => ({ key, label, type: 'enum', options, help });
 
 export const SPEC = [
-  { group: 'Risk per trade', items: [
+  { group: 'Risk per trade', desc: 'How much one trade can lose, and how large it can be.', items: [
     N('risk.riskPerTradePct', 'Risk per trade', 0.1, 10, 0.1, '% of equity', 'Lost if the stop is hit. The single most important number.'),
     N('risk.maxLeverage', 'Max leverage', 1, 50, 1, 'x', 'Also capped by each coin\'s own limit.'),
     N('risk.maxMarginPerTradePct', 'Max margin per trade', 5, 100, 1, '% of equity'),
     N('risk.minStopPct', 'Tightest stop', 0.1, 2, 0.05, '%'),
     N('risk.maxStopPct', 'Widest stop', 1, 15, 0.5, '%'),
   ] },
-  { group: 'Exposure', items: [
+  { group: 'Exposure', desc: 'How much can be open at the same time.', items: [
     N('risk.maxOpenPositions', 'Max open positions', 1, 12, 1, '', 'Resting entry orders count.'),
     N('risk.maxSameSidePositions', 'Max same direction', 1, 12, 1, '', 'Longs (or shorts) at once.'),
     N('risk.maxNetExposureX', 'Max net exposure', 1, 50, 0.5, '× equity', 'Long minus short notional.'),
     N('risk.maxTotalNotionalX', 'Max total exposure', 1, 50, 0.5, '× equity'),
     N('risk.coinCooldownMin', 'Coin cooldown', 0, 240, 5, 'min', 'No re-entry on a coin after closing it.'),
   ] },
-  { group: 'Stops and circuit breakers', items: [
+  { group: 'Stops and circuit breakers', desc: 'When stops move, and when the bot stops trading by itself.', items: [
     N('risk.breakevenAtR', 'Move stop to entry at', 0.3, 5, 0.1, 'R'),
     N('risk.trailStartR', 'Start trailing at', 0.5, 10, 0.1, 'R'),
     N('risk.trailDistR', 'Trail distance', 0.3, 5, 0.1, 'R'),
@@ -31,30 +31,30 @@ export const SPEC = [
     N('risk.maxDrawdownPct', 'Max drawdown', 5, 90, 1, '%', 'From the equity peak: closes everything and halts.'),
     N('risk.reverseStrength', 'Reversal strength', 0.3, 1, 0.05, '', 'An opposite signal this strong closes a position.'),
   ] },
-  { group: 'Order entry', items: [
+  { group: 'Order entry', desc: 'How trades are put on the book.', items: [
     E('entry.mode', 'Entry orders', ['limit', 'market'], 'Limit = resting order, a third of the fee, may not fill. News always uses market.'),
     N('entry.timeoutSec', 'Whale-copy limit wait', 15, 600, 5, 's', 'Rule strategies wait one bar of their timeframe.'),
     E('entry.onTimeout', 'If a limit does not fill', ['cancel', 'market'], 'Market = chase it (backtests assume cancel).'),
   ] },
-  { group: 'AI', items: [
+  { group: 'AI', desc: 'The daily budget and how much say the AI has.', items: [
     N('ai.dailyBudgetUsd', 'Daily AI budget', 0, 100, 0.5, '$', 'Past this the bot runs on rules until tomorrow (UTC).'),
     B('ai.approveTrades', 'AI approves trades', 'Off = rule signals trade without asking.'),
     N('ai.minConfidence', 'Min AI confidence', 0.3, 0.95, 0.05, ''),
     N('ai.reviewMinutes', 'Position review every', 0, 120, 1, 'min', '0 = off.'),
   ] },
-  { group: 'News', items: [
+  { group: 'News', desc: 'Which headlines are strong and fresh enough to trade.', items: [
     N('news.minScore', 'Min news score', 0.2, 1, 0.05, '', 'Confidence × impact needed to trade.'),
     N('news.maxAgeSec', 'Max news age', 10, 600, 10, 's'),
     B('news.tradeWithoutAI', 'Trade news without AI', 'Keyword matching only — weak.'),
   ] },
-  { group: 'Whale copying', items: [
+  { group: 'Whale copying', desc: 'Which moves by followed accounts get copied.', items: [
     N('wallets.minNotionalUsd', 'Min move size', 1000, 5e6, 1000, '$'),
     N('wallets.minAccountPct', 'Min share of their account', 0.5, 50, 0.5, '%'),
     B('wallets.copyExits', 'Follow them out', 'Close our copy when the account closes.'),
     N('wallets.copyScore.minTrades', 'Paper copies before judging', 3, 40, 1, ''),
     N('wallets.copyScore.minAvgR', 'Min paper result to copy', -0.5, 0.5, 0.01, 'R avg'),
   ] },
-  { group: 'Strategies', items: [
+  { group: 'Strategies', desc: 'What a strategy needs before it trades the account.', items: [
     B('evolution.forward.enabled', 'Require paper track record', 'A strategy must win on live prices before it gets real money.'),
     N('evolution.forward.minTrades', 'Paper trades needed', 5, 60, 1, ''),
     N('evolution.forward.minAvgR', 'Min paper result', -0.1, 0.5, 0.01, 'R avg'),
@@ -63,7 +63,7 @@ export const SPEC = [
     N('evolution.minActive', 'Min live strategies', 0, 8, 1, '', 'Filled with unproven ones if needed.'),
     N('evolution.everyHours', 'Research round every', 1, 48, 1, 'h'),
   ] },
-  { group: 'Strategy lab', items: [
+  { group: 'Strategy lab', desc: 'The background factory that builds new strategies and tests them on paper.', items: [
     B('lab.enabled', 'Run the strategy lab', 'Builds and paper-tests new strategies in the background. Free: no AI calls.'),
     N('lab.batchSize', 'Strategies built per round', 50, 2000, 50, ''),
     N('lab.everyMinutes', 'New round every', 5, 720, 5, 'min'),
@@ -111,7 +111,7 @@ export function applyOverrides(cfg) {
 
 /** What the dashboard shows: every editable setting with its current value and the config.js default. */
 export function describe(cfg) {
-  return SPEC.map(g => ({ group: g.group, items: g.items.map(i => ({ ...i, value: get(cfg, i.key), default: defaults ? defaults[i.key] : get(cfg, i.key) })) }));
+  return SPEC.map(g => ({ group: g.group, desc: g.desc, items: g.items.map(i => ({ ...i, value: get(cfg, i.key), default: defaults ? defaults[i.key] : get(cfg, i.key) })) }));
 }
 
 /**

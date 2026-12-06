@@ -38,7 +38,9 @@ The web UI shows everything the bot is doing, live:
 - **Lab** — the strategy factory: how many strategies were built, how many survived the backtest, every candidate now trading on paper with its record and how close it is to graduating, and what graduated or was dropped.
 - **AI** — spend against the daily cap, every model call with its answer, each approve / veto decision, and what the vetoed trades would have made.
 - **News**, **Whales**, **Market** — headlines and AI verdicts, followed accounts with their positions and what copying each one has earned on paper, tracked markets.
-- **System** — connection health, risk limits in use, the full log, backups, and a **Settings** form: risk limits, entry orders, AI budget, news, whale and strategy thresholds can be changed there and apply at once, without a restart. Changes are saved in `data/settings.json` and override `config.js`; every setting has a fixed allowed range. The trading mode (paper / testnet / live) can only be changed in `config.js`.
+- **Risk** — what is at risk right now, how close the bot is to each limit, and the rules in force.
+- **Settings** — risk limits, entry orders, AI budget, news, whale, strategy and lab thresholds, one group at a time with a search box. Changes apply at once, without a restart. They are saved in `data/settings.json` and override `config.js`; every setting has a fixed allowed range. The trading mode (paper / testnet / live) can only be changed in `config.js`.
+- **System** — connection health, backups and the full log.
 
 It always requires the password in `DASHBOARD_PASSWORD`; without one it stays locked. Wrong guesses are rate-limited.
 By default it listens on this computer only (`127.0.0.1`).
@@ -100,7 +102,7 @@ npm run lab
 ```
 Builds and screens one batch right now and prints what entered the paper test.
 
-Every threshold is on the dashboard's System page under **Strategy lab**.
+Every threshold is on the dashboard's Settings page under **Strategy lab**.
 
 ## Risk controls (config.js → `risk`)
 
@@ -113,7 +115,7 @@ The defaults are aggressive on purpose (up to 25x, 2.5% of equity risked per tra
 - **Loss-streak pause**, **daily loss limit** (15%), and a **max-drawdown kill switch** (45% from peak: closes everything and halts until you press Resume).
 - In testnet/live, stop-loss and take-profit orders rest **on the exchange**, so they survive a crash or power cut. If a stop can't be placed the position is closed immediately.
 
-Want it wilder or tamer? Change `maxLeverage`, `riskPerTradePct` and `maxOpenPositions` — in `config.js`, or on the dashboard's System page. `riskPerTradePct` is the one that matters most: at 2.5% it takes ~28 straight losses to halve the account; at 10% it takes 7.
+Want it wilder or tamer? Change `maxLeverage`, `riskPerTradePct` and `maxOpenPositions` — in `config.js`, or on the dashboard's Settings page. `riskPerTradePct` is the one that matters most: at 2.5% it takes ~28 straight losses to halve the account; at 10% it takes 7.
 
 ## Modes (config.js → `mode`)
 
