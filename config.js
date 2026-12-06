@@ -116,6 +116,27 @@ export default {
     forward: { enabled: true, minTrades: 12, minAvgR: 0.03, unprovenSizeMult: 0.6 },
   },
 
+  // Strategy lab: in the background the bot keeps building new rule strategies by the hundred (random combinations of
+  // entry triggers and filters, plus mutations and crosses of whatever is working), backtests every one, and lets the
+  // best survivors trade on paper against live prices, dozens side by side. Only a candidate whose paper record is
+  // clearly profitable graduates into the real strategy pool; the rest are thrown away. No AI calls, so it is free.
+  lab: {
+    enabled: true,
+    everyMinutes: 30,        // how often a new batch is built and screened (only empty paper slots are refilled)
+    batchSize: 1000,         // strategies built and backtested per round
+    maxPaper: 60,            // candidates trading on paper at the same time
+    minBacktestT: 3,         // backtest bar: the average result must sit this many standard errors above zero
+    minPaperTrades: 20,      // paper trades before a candidate can graduate ...
+    minDays: 3,              // ... spread over at least this many different days (one lucky afternoon is not a record)
+    maxPaperTrades: 120,     // still no clear edge after this many: dropped
+    minAvgR: 0.1,            // paper result needed to graduate (R per trade, after fees) ...
+    minT: 2,                 // ... and it must be this many standard errors above zero, so luck alone rarely passes
+    earlyCullTrades: 8,      // a candidate down earlyCullSumR after this many paper trades is dropped at once
+    earlyCullSumR: -4,
+    maxAgeDays: 14,          // dropped if it has not decided itself by then
+    probationTrades: 5,      // a graduate trades at reduced size (evolution.forward.unprovenSizeMult) for its first real trades
+  },
+
   backup: { enabled: true, keepDays: 7 }, // daily snapshot of the journal and state files in data/backups/
 
   // The dashboard always asks for the password in DASHBOARD_PASSWORD (.env). host '127.0.0.1' = this computer only;

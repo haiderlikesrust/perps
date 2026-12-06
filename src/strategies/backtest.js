@@ -60,14 +60,16 @@ export function simulate(g, series, { costs, costPct, limit = false, minStopPct,
 
 export function metrics(trades) {
   const n = trades.length;
-  if (!n) return { n: 0, winRate: 0, sumR: 0, avgR: 0, pf: 0, maxDdR: 0, score: 0 };
-  let sum = 0, wins = 0, gp = 0, gl = 0, peak = 0, dd = 0;
+  if (!n) return { n: 0, winRate: 0, sumR: 0, avgR: 0, pf: 0, maxDdR: 0, score: 0, t: 0 };
+  let sum = 0, sq = 0, wins = 0, gp = 0, gl = 0, peak = 0, dd = 0;
   for (const t of trades) {
-    sum += t.r; if (t.r > 0) { wins++; gp += t.r; } else gl -= t.r;
+    sum += t.r; sq += t.r * t.r; if (t.r > 0) { wins++; gp += t.r; } else gl -= t.r;
     peak = Math.max(peak, sum); dd = Math.max(dd, peak - sum);
   }
   const avg = sum / n;
-  return { n, winRate: round((wins / n) * 100, 1), sumR: round(sum, 2), avgR: round(avg, 3), pf: round(gl > 0 ? gp / gl : gp > 0 ? 99 : 0, 2), maxDdR: round(dd, 2), score: round(avg * Math.sqrt(n), 3) };
+  // t-score: how many standard errors the average sits above zero (0 = indistinguishable from luck).
+  const sd = n > 1 ? Math.sqrt(Math.max(0, sq / n - avg * avg) * (n / (n - 1))) : 0;
+  return { t: sd > 0 ? round((avg * Math.sqrt(n)) / sd, 2) : 0, n, winRate: round((wins / n) * 100, 1), sumR: round(sum, 2), avgR: round(avg, 3), pf: round(gl > 0 ? gp / gl : gp > 0 ? 99 : 0, 2), maxDdR: round(dd, 2), score: round(avg * Math.sqrt(n), 3) };
 }
 
 /**

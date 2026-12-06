@@ -63,6 +63,19 @@ export const SPEC = [
     N('evolution.minActive', 'Min live strategies', 0, 8, 1, '', 'Filled with unproven ones if needed.'),
     N('evolution.everyHours', 'Research round every', 1, 48, 1, 'h'),
   ] },
+  { group: 'Strategy lab', items: [
+    B('lab.enabled', 'Run the strategy lab', 'Builds and paper-tests new strategies in the background. Free: no AI calls.'),
+    N('lab.batchSize', 'Strategies built per round', 50, 2000, 50, ''),
+    N('lab.everyMinutes', 'New round every', 5, 720, 5, 'min'),
+    N('lab.maxPaper', 'Paper-test slots', 5, 150, 5, '', 'Candidates trading on paper at once.'),
+    N('lab.minBacktestT', 'Backtest bar (t-score)', 1, 6, 0.1, '', 'Higher = fewer, stronger candidates reach the paper test.'),
+    N('lab.minPaperTrades', 'Paper trades to graduate', 8, 60, 1, ''),
+    N('lab.minAvgR', 'Min paper result to graduate', 0, 1, 0.01, 'R avg'),
+    N('lab.minT', 'Min t-score to graduate', 0.5, 4, 0.1, '', 'How clearly the result beats luck. 1.5 is lenient, 2.5 strict.'),
+    N('lab.minDays', 'Trading days to graduate', 1, 14, 1, 'days'),
+    N('lab.maxAgeDays', 'Give up on a candidate after', 2, 60, 1, 'days'),
+    N('lab.probationTrades', 'Probation trades', 0, 30, 1, '', 'First real trades of a graduate, at reduced size.'),
+  ] },
 ];
 
 const ITEMS = new Map(SPEC.flatMap(g => g.items).map(i => [i.key, i]));
@@ -114,6 +127,7 @@ export function updateSettings(cfg, { changes = {}, reset = [] } = {}) {
   const after = k => (k in next ? next[k] : get(cfg, k));
   if (after('risk.minStopPct') >= after('risk.maxStopPct')) errors.push('Tightest stop must be smaller than the widest stop');
   if (after('evolution.minActive') > after('evolution.maxActive')) errors.push('Min live strategies cannot exceed the max');
+  if (after('lab.minPaperTrades') > (cfg.lab?.maxPaperTrades ?? 120)) errors.push(`Paper trades to graduate cannot exceed ${cfg.lab?.maxPaperTrades ?? 120}`);
   if (after('risk.maxSameSidePositions') > after('risk.maxOpenPositions')) next['risk.maxSameSidePositions'] = after('risk.maxOpenPositions');
   if (errors.length) return { ok: false, errors, changed: [] };
   const saved = readJson(FILE, {}), changed = [];

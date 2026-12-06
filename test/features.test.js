@@ -266,3 +266,119 @@ test('engine: signal → resting limit order → fill → managed position → t
   assert.deepEqual([Object.keys(eng.state.pending), Object.keys(eng.state.meta)], [[], []]);
   eng.journal.db.close();
 });
+
+// ------------------------------------------------------------------------------------------------ strategy lab
+const { StrategyLab, randomGenome, mutateGenome, crossGenomes } = await import('../src/strategies/lab.js');
+const { StrategyPool } = await import('../src/strategies/pool.js');
+const { fingerprint } = await import('../src/strategies/dsl.js');
+
+/** Put a finished paper record into the shadow book, as if those trades had closed. */
+function inject(shadow, kind, ref, rs, days) {
+  shadow.stats[`${kind}:${ref}`] = { n: rs.length, wins: rs.filter(r => r > 0).length, sumR: rs.reduce((a, b) => a + b, 0), sumR2: rs.reduce((a, b) => a + b * b, 0), missed: 0, days, recent: rs.slice(-40) };
+}
+
+test('lab: every generated, mutated and crossed genome is valid, and longs mirror shorts', () => {
+  const made = [];
+  for (let i = 0; i < 400; i++) {
+    const g = randomGenome(), v = validateGenome(g);
+    assert.ok(v.ok, `${g.name}: ${v.errors.join('; ')}`);
+    assert.equal(g.long.length, g.short.length);
+    assert.ok(g.tpAtr >= g.stopAtr, 'target is never closer than the stop');
+    made.push(v.genome);
+  }
+  for (let i = 0; i < 200; i++) {
+    const m = validateGenome(mutateGenome(made[i]));
+    assert.ok(m.ok, m.errors.join('; '));
+    const x = crossGenomes(made[i], made[i + 200]);
+    if (x) { const v = validateGenome(x); assert.ok(v.ok, v.errors.join('; ')); assert.deepEqual(v.genome.long[0], made[i].long[0], 'a cross keeps the first parent\'s entry trigger'); }
+  }
+  assert.ok(new Set(made.map(fingerprint)).size > 380, 'the generator does not keep producing the same strategy');
+});
+
+test('shadow book: the full record gives a t-score, and can be handed over or forgotten', () => {
+  const cfg = clone(baseCfg), m = fakeMarket(cfg), sh = new ShadowBook(cfg, m);
+  assert.equal(sh.full('lab', 'none').n, 0);
+  inject(sh, 'lab', 'a', [1, 1, 1, -1], 2);
+  const f = sh.full('lab', 'a');
+  assert.equal(f.n, 4); assert.equal(f.avgR, 0.5); assert.equal(f.days, 2);
+  assert.ok(Math.abs(f.t - 1) < 0.01, `mean 0.5, sd 1, n 4 → t = 1 (got ${f.t})`);
+  sh.open({ kind: 'lab', ref: 'a', coin: 'X', side: 'long', stopPct: 1, tpPct: 2, market: true });
+  sh.adopt('lab', 'a', 'strategy', 'a_live');
+  assert.equal(sh.full('lab', 'a').n, 0);
+  assert.equal(sh.stat('strategy', 'a_live').n, 4);
+  assert.ok(sh.find('strategy', 'a_live', 'X'), 'open paper trades move with the record');
+  sh.forget('strategy', 'a_live');
+  assert.equal(sh.trades.length, 0); assert.equal(sh.stat('strategy', 'a_live').n, 0);
+  // closing a lab trade counts the day and lands in the lab's own list
+  const t = sh.open({ kind: 'lab', ref: 'b', coin: 'X', side: 'long', stopPct: 1, tpPct: 2, market: true });
+  sh.close(t, t.tp, 'take_profit');
+  assert.equal(sh.full('lab', 'b').days, 1);
+  assert.equal(sh.labClosed[0].ref, 'b'); assert.ok(!sh.closed.some(c => c.ref === 'b'));
+  assert.equal(sh.view().lab.closed.length, 1);
+});
+
+test('lab: a batch is built, backtested, and only the survivors take the free paper slots', async () => {
+  const cfg = clone(baseCfg);
+  Object.assign(cfg.lab, { enabled: true, batchSize: 250, maxPaper: 12, minBacktestT: 2 });
+  // A steadily rising market: buying dips and breakouts pays, so plenty of generated strategies pass.
+  const series = seed => { let px = 100, x = seed; const rand = () => { x = (x * 16807) % 2147483647; return x / 2147483647 - 0.5; }; return Array.from({ length: 900 }, (_, i) => { const o = px; px = o * (1 + 0.0012 + rand() * 0.004); return { t: i * 300e3, o, h: Math.max(o, px) * 1.001, l: Math.min(o, px) * 0.999, c: px, v: 100 + (rand() + 0.5) * 100 }; }); };
+  const feats = { A: computeFeatures(series(7)), B: computeFeatures(series(99)) };
+  const market = { universe: ['A', 'B'], features: c => feats[c] };
+  const pool = { rules: () => [], get: () => null };
+  const shadow = { full: () => ({ n: 0, avgR: 0, t: 0, sumR: 0, wins: 0, days: 0, missed: 0, recent: [] }), trades: [] };
+  const lab = new StrategyLab(cfg);
+  lab.candidates = []; lab.stats = { rounds: 0, generated: 0, tested: 0, passed: 0, entered: 0, graduated: 0, culled: 0 };
+  const r = await lab.round({ market, pool, shadow });
+  assert.equal(r.generated, 250);
+  assert.ok(r.tested > 200 && r.tested <= 250, `duplicates are skipped (${r.tested})`);
+  assert.ok(r.passed > 0, 'some strategies pass in a market this kind');
+  assert.equal(lab.candidates.length, Math.min(12, r.entered.length));
+  assert.ok(lab.candidates.length <= 12);
+  for (const c of lab.candidates) { assert.ok(lab.passes(c.backtest), `${c.id} passed the bar`); assert.ok(c.backtest.all.t >= 2); }
+  const perFamily = {}; for (const c of lab.candidates) perFamily[c.family] = (perFamily[c.family] || 0) + 1;
+  assert.ok(Math.max(...Object.values(perFamily)) <= 2, 'no more than two near-copies of one idea');
+  assert.equal(lab.stats.tested, r.tested);
+  // a full cohort: the next round builds nothing
+  cfg.lab.maxPaper = lab.candidates.length;
+  const r2 = await lab.round({ market, pool, shadow });
+  assert.equal(r2.free, 0); assert.equal(r2.tested, 0);
+  assert.equal(lab.due(), false, 'not due again right after a round');
+  assert.equal(lab.view(shadow).candidates.length, lab.candidates.length);
+});
+
+test('lab: only a clear paper record graduates — into the pool, on probation, with its record; losers are dropped', () => {
+  const cfg = clone(baseCfg), m = fakeMarket(cfg), sh = new ShadowBook(cfg, m);
+  Object.assign(cfg.lab, { enabled: true, minPaperTrades: 20, maxPaperTrades: 120, minAvgR: 0.1, minT: 2, minDays: 3, earlyCullTrades: 8, earlyCullSumR: -4, maxAgeDays: 14 });
+  Object.assign(cfg.evolution, { maxActive: 8, minActive: 0, forward: { enabled: true, minTrades: 12, minAvgR: 0.03, unprovenSizeMult: 0.6 } });
+  const bt = { at: 0, days: 30, fillPct: 90, all: { n: 120, avgR: 0.3, t: 3.5, score: 3, winRate: 50, sumR: 36, maxDdR: 4 }, is: { n: 70, avgR: 0.3, t: 2.5 }, oos: { n: 50, avgR: 0.3, t: 2.4 } };
+  const lab = new StrategyLab(cfg);
+  lab.candidates = []; lab.graduates = []; lab.dropped = [];
+  const add = (id, ageDays = 1) => { const g = validateGenome({ ...randomGenome(), name: id }).genome; lab.candidates.push({ ...g, id, name: id, family: id, origin: 'random', parent: null, createdAt: Date.now() - ageDays * 864e5, backtest: bt }); };
+  const good = Array.from({ length: 25 }, (_, i) => (i % 3 === 2 ? -0.6 : 1.4));   // +0.73R avg, clearly above zero
+  add('winner'); inject(sh, 'lab', 'winner', good, 4);
+  add('one_day_wonder'); inject(sh, 'lab', 'one_day_wonder', good, 1);              // same numbers, but all on one day
+  add('loser'); inject(sh, 'lab', 'loser', Array.from({ length: 22 }, (_, i) => (i % 4 === 0 ? 1 : -0.7)), 5);
+  add('crashed'); inject(sh, 'lab', 'crashed', [-1, -1, -1, -1, 0.3, -1, -1, -1], 2);
+  add('unclear'); inject(sh, 'lab', 'unclear', Array.from({ length: 24 }, (_, i) => (i % 2 ? 1.2 : -1)), 6); // +0.1R avg, t ≈ 0.4
+  add('young');                                                                     // no trades yet
+  add('stale', 20);                                                                 // never traded, too old
+  sh.open({ kind: 'lab', ref: 'loser', coin: 'X', side: 'long', stopPct: 1, tpPct: 2, market: true });
+  const pool = new StrategyPool();
+  const out = lab.judge({ pool, shadow: sh });
+  assert.deepEqual(out.graduated.map(g => g.id), ['winner']);
+  assert.deepEqual(out.dropped.map(d => d.id).sort(), ['crashed', 'loser', 'stale']);
+  assert.deepEqual(lab.candidates.map(c => c.id).sort(), ['one_day_wonder', 'unclear', 'young'], 'the rest keep testing');
+  const item = pool.get(out.graduated[0].poolId);
+  assert.equal(item.origin, 'lab'); assert.equal(item.probation, true); assert.equal(item.status, 'benched');
+  assert.equal(sh.full('lab', 'winner').n, 0, 'the lab record is gone …');
+  assert.equal(sh.stat('strategy', item.id).n, 25, '… because the strategy took it along');
+  assert.equal(sh.full('lab', 'loser').n, 0); assert.ok(!sh.find('lab', 'loser', 'X'), 'a dropped candidate leaves no paper trade behind');
+  assert.equal(forwardState(sh, cfg, item.id).state, 'proven');
+  rank({ pool, cfg, shadow: sh });
+  assert.equal(pool.get(item.id).status, 'active', 'a graduate with a proven record gets a live slot');
+  assert.equal(pool.get(item.id).unproven, false);
+  assert.equal(lab.stats.graduated >= 1, true);
+  // judging again changes nothing
+  const again = lab.judge({ pool, shadow: sh });
+  assert.equal(again.graduated.length + again.dropped.length, 0);
+});

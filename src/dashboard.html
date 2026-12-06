@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Perpy</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%2314171d'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%239aa7ff'/%3E%3C/svg%3E">
 <style>
   :root {
     color-scheme: dark;
@@ -38,6 +39,8 @@
   nav button.on { background: var(--accent-soft); color: var(--text); }
   nav button svg { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; opacity: .85; }
   nav button .badge { margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  nav .ns { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding: 16px 10px 5px; opacity: .75; } nav .ns:first-child { padding-top: 0; }
+  nav button:focus-visible, .btn:focus-visible, .seg button:focus-visible { outline: 2px solid rgba(154,167,255,.55); outline-offset: 1px; }
   .side-foot { margin-top: auto; padding: 0 10px; display: grid; gap: 10px; }
   .side-foot .who { font-size: 12px; color: var(--muted); line-height: 1.45; }
   .link { background: none; border: 0; padding: 0; color: var(--muted); font-size: 12px; text-align: left; } .link:hover { color: var(--text); }
@@ -47,6 +50,9 @@
   .top h1 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -.015em; }
   .top .sub { color: var(--muted); font-size: 12.5px; }
   .top .grow { flex: 1; }
+  .ticker { display: flex; align-items: baseline; gap: 16px; margin-left: 18px; padding-left: 18px; border-left: 1px solid var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ticker div { display: grid; } .ticker small { color: var(--muted); font-size: 11px; line-height: 1.2; } .ticker b { font-size: 14.5px; font-weight: 620; letter-spacing: -.01em; }
+  @media (max-width: 1100px) { .ticker { display: none; } }
   .btn { padding: 7px 13px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--panel); color: var(--text-2); font-size: 13px; transition: border-color .12s, color .12s, background .12s; white-space: nowrap; }
   .btn:hover { color: var(--text); border-color: rgba(255,255,255,.2); }
   .btn.danger:hover { color: var(--bad); border-color: rgba(242,132,139,.45); }
@@ -62,6 +68,7 @@
   /* layout */
   .grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
   .card { grid-column: span 12; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 18px 20px; min-width: 0; }
+  .card, .kpi { box-shadow: inset 0 1px 0 rgba(255,255,255,.025); }
   .card.flush { padding-left: 0; padding-right: 0; } .card.flush > .card-h, .card.flush > .pad { padding-left: 20px; padding-right: 20px; }
   @media (min-width: 1180px) { .s3 { grid-column: span 3; } .s4 { grid-column: span 4; } .s5 { grid-column: span 5; } .s6 { grid-column: span 6; } .s7 { grid-column: span 7; } .s8 { grid-column: span 8; } }
   .card-h { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; min-height: 24px; flex-wrap: wrap; }
@@ -72,6 +79,10 @@
   .kpi .l { color: var(--muted); font-size: 12px; } .kpi .v { font-size: 25px; font-weight: 620; letter-spacing: -.02em; font-variant-numeric: tabular-nums; margin: 3px 0 2px; white-space: nowrap; } .kpi .s { color: var(--text-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pos { color: var(--good); } .neg { color: var(--bad); } .mut { color: var(--muted); } .t2 { color: var(--text-2); } .wrn { color: var(--warn); }
   .empty { color: var(--muted); padding: 18px 0; text-align: center; font-size: 13px; }
+  /* before the first data arrives: quiet placeholders instead of blank cards */
+  .card > [data-slot]:not(.hint):empty::before, .kpis:empty::before { content: ''; display: block; height: 64px; border-radius: 10px; background: linear-gradient(90deg, rgba(255,255,255,.03) 25%, rgba(255,255,255,.06) 50%, rgba(255,255,255,.03) 75%); background-size: 200% 100%; animation: shimmer 1.6s linear infinite; }
+  .card.flush > [data-slot]:not(.hint):empty::before { margin: 0 20px; } .kpis:empty::before { height: 92px; border-radius: var(--r); }
+  @keyframes shimmer { to { background-position: -200% 0; } }
   .scroll { overflow: auto; max-height: 420px; } .scroll.tall { max-height: 560px; } .scroll.short { max-height: 300px; }
 
   /* segmented + chips */
@@ -87,7 +98,8 @@
   td { padding: 9px 14px 9px 0; border-top: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
   th.n, td.n { text-align: right; } th:last-child, td:last-child { padding-right: 0; }
   .flush th:first-child, .flush td:first-child { padding-left: 20px; } .flush th:last-child, .flush td:last-child { padding-right: 20px; }
-  tr.row { cursor: pointer; } tr.row:hover td { background: rgba(255,255,255,.018); }
+  tbody tr:hover td { background: rgba(255,255,255,.012); }
+  tr.row { cursor: pointer; } tr.row:hover td { background: rgba(255,255,255,.022); }
   tr.detail td { white-space: normal; background: var(--inset); border-top: 0; padding-top: 12px; padding-bottom: 14px; }
   .wraps { white-space: normal; min-width: 220px; }
 
@@ -96,7 +108,7 @@
   .item .meta { color: var(--muted); font-size: 11.5px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 2px; }
   .item .more { color: var(--text-2); font-size: 12.5px; margin-top: 3px; }
   .feed .ln { display: grid; grid-template-columns: 58px 62px minmax(0, 1fr); gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); align-items: baseline; } .feed .ln:first-child { border-top: 0; }
-  .feed .tm { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; } .feed .tg { font-size: 11px; color: var(--text-2); } .feed .msg { overflow-wrap: anywhere; color: var(--text-2); } .feed .ln.warn .msg { color: var(--warn); } .feed .ln.error .msg { color: var(--bad); } .feed .ln.hi .msg { color: var(--text); }
+  .feed .tm { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; } .feed .tg { font-size: 11px; color: var(--text-2); } .feed .tg b { font-weight: 500; padding: 1px 7px; border-radius: 999px; background: rgba(255,255,255,.05); } .feed .ln.hi .tg b, .feed .tg b.acc { background: var(--accent-soft); color: var(--accent); } .feed .msg { overflow-wrap: anywhere; color: var(--text-2); } .feed .ln.warn .msg { color: var(--warn); } .feed .ln.error .msg { color: var(--bad); } .feed .ln.hi .msg { color: var(--text); }
   .rows .r { display: flex; align-items: baseline; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); } .rows .r:first-child { border-top: 0; padding-top: 0; } .rows .r .k { color: var(--text-2); flex: none; } .rows .r .v { margin-left: auto; text-align: right; color: var(--text); font-variant-numeric: tabular-nums; min-width: 0; } .rows .r .v small { display: block; color: var(--muted); font-size: 11.5px; }
   .state { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); display: inline-block; margin-right: 8px; transform: translateY(-1px); flex: none; } .state.good { background: var(--good); } .state.warn { background: var(--warn); } .state.bad { background: var(--bad); } .state.busy { background: var(--accent); animation: blink 1.1s ease-in-out infinite; } @keyframes blink { 50% { opacity: .3; } }
 
@@ -132,6 +144,15 @@
   .hours .up { display: flex; align-items: flex-end; border-bottom: 1px solid var(--line-2); } .hours i { display: block; width: 100%; min-height: 0; } .hours .up i { background: var(--good); border-radius: 4px 4px 0 0; } .hours .dn i { background: var(--bad); border-radius: 0 0 4px 4px; }
   .hours-x { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px; margin-top: 5px; font-size: 10.5px; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
 
+  /* strategy lab: the pipeline from "built" to "trading" */
+  .funnel { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .fstep { padding: 2px 18px 2px 0; min-width: 0; } .fstep + .fstep { padding-left: 18px; border-left: 1px solid var(--line); }
+  .fstep .fl { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .fstep .fv { font-size: 24px; font-weight: 620; letter-spacing: -.02em; font-variant-numeric: tabular-nums; margin: 2px 0 1px; }
+  .fstep .fs { color: var(--text-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fstep .fb { height: 5px; border-radius: 5px; background: rgba(255,255,255,.07); margin-top: 10px; overflow: hidden; } .fstep .fb > i { display: block; height: 100%; border-radius: 5px; background: var(--accent); transition: width .5s; }
+  @media (max-width: 900px) { .funnel { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 0; } .fstep:nth-child(odd) { padding-left: 0; border-left: 0; } }
+  .cellbar { min-width: 112px; } .cellbar .meter { margin-top: 5px; }
+
   /* settings */
   .sgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 6px 36px; }
   .sgroup h3 { margin: 14px 0 4px; font-size: 12px; font-weight: 600; color: var(--text-2); }
@@ -161,7 +182,7 @@
 
   @media (max-width: 900px) {
     .app { grid-template-columns: minmax(0, 1fr); } .side { position: static; height: auto; flex-direction: row; align-items: center; padding: 12px 14px; gap: 6px; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
-    .brand { padding: 0 8px 0 4px; } nav { flex-direction: row; } nav button { padding: 7px 10px; } nav button .badge, nav button svg { display: none; } .side-foot { margin: 0 0 0 auto; display: flex; align-items: center; } .side-foot .who { display: none; }
+    .brand { padding: 0 8px 0 4px; } nav { flex-direction: row; } nav button { padding: 7px 10px; } nav button .badge, nav button svg, nav .ns { display: none; } .side-foot { margin: 0 0 0 auto; display: flex; align-items: center; } .side-foot .who { display: none; }
     .main { padding: 0 14px 40px; } .top { position: static; padding-top: 14px; }
   }
 </style>
@@ -176,6 +197,7 @@
   <div class="main">
     <header class="top">
       <div><h1 id="title">Overview</h1><div class="sub" id="sub">Connecting…</div></div>
+      <div class="ticker" id="ticker" aria-label="Account at a glance"></div>
       <span class="grow"></span>
       <span class="pill" id="status"><i></i><span>Connecting</span></span>
       <button class="btn" data-act="evolve" title="Run a strategy research round now">Evolve now</button>
@@ -229,19 +251,21 @@ const rules = list => (list && list.length ? list.map(c => `<span class="rule">$
 
 // ---------------------------------------------------------------- state
 let S = null, curve = [], curveAt = 0, offline = false;
-const ui = { view: (location.hash || '#overview').slice(1), range: 24, feed: 'all', open: new Set(), logLevel: 'all', logQ: '', mouseX: null, wide: 0 };
+const ui = { view: (location.hash || '#overview').slice(1), range: 24, feed: 'all', open: new Set(), logLevel: 'all', logQ: '', mouseX: null, wide: 0, labSort: 'edge' };
 const VIEWS = [
   ['overview', 'Overview', '<path d="M3 13h4v8H3zM10 3h4v18h-4zM17 9h4v12h-4z"/>'],
   ['positions', 'Positions', '<path d="M3 17l5-6 4 4 8-10"/><path d="M15 5h5v5"/>'],
   ['strategies', 'Strategies', '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5V14a4 4 0 004 4h5.5M18 15.5V10a4 4 0 00-4-4H8.5"/>'],
+  ['lab', 'Lab', '<path d="M9 3h6M10 3v6.2L4.8 18a2 2 0 001.7 3h11a2 2 0 001.7-3L14 9.2V3"/><path d="M7.5 14.5h9"/>'],
   ['ai', 'AI', '<path d="M12 3l2.2 5.2L19.5 10l-5.3 1.8L12 17l-2.2-5.2L4.5 10l5.3-1.8z"/><path d="M19 16l.8 1.8L21.5 18.5l-1.7.7L19 21l-.8-1.8-1.7-.7 1.7-.7z"/>'],
   ['news', 'News', '<path d="M4 5h13v14H6a2 2 0 01-2-2z"/><path d="M17 9h3v8a2 2 0 01-2 2M8 9h5M8 13h5"/>'],
   ['whales', 'Whales', '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.5 3.5-5.5 7-5.5s6.2 2 7 5.5"/>'],
   ['market', 'Market', '<path d="M4 20V10M9 20V4M14 20v-7M19 20V8"/>'],
   ['system', 'System', '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>'],
 ];
+const SECTIONS = { overview: 'Trading', strategies: 'Strategies', ai: 'Signals', system: 'Bot' };
 if (!VIEWS.some(v => v[0] === ui.view)) ui.view = 'overview';
-const GROUPS = { all: null, trades: ['trade'], signals: ['signal', 'scan'], ai: ['ai', 'evolve'], news: ['news'], whales: ['whale', 'wallets'], risk: ['risk'] };
+const GROUPS = { all: null, trades: ['trade'], signals: ['signal', 'scan'], ai: ['ai'], lab: ['lab', 'evolve'], news: ['news'], whales: ['whale', 'wallets'], risk: ['risk'] };
 
 // ---------------------------------------------------------------- painting (only touches the DOM when the HTML actually changed)
 const painted = new Map();
@@ -272,6 +296,13 @@ const SKELETON = {
     ${card('s7', 'Evolution rounds', slot('evo', 'scroll'), slot('evohint', 'hint'))}
     ${card('s5', 'Lessons the AI wrote for itself', slot('lessons', 'scroll'), '')}
     ${card('', 'Retired strategies', slot('retired', 'scroll short'), '', 'flush')}</div>`,
+  lab: () => `<div class="grid">${card('', 'Strategy factory', slot('labfunnel'), `${slot('labhint', 'hint')}<span class="grow"></span><button class="btn sm" data-act="labround" title="Build and backtest a new batch right now">Build a batch now</button>`)}
+    ${card('', 'On paper now', slot('labcands', 'scroll tall'), `${slot('labcandhint', 'hint')}<span class="grow"></span>${slot('labsort')}`, 'flush')}
+    ${card('s4', 'Graduated', slot('labgrads', 'scroll short'), '<span class="hint">joined the strategy pool</span>')}
+    ${card('s4', 'Dropped', slot('labdropped', 'scroll short'), '<span class="hint">most recent</span>')}
+    ${card('s4', 'How it decides', slot('labrules', 'rows'), '')}
+    ${card('s8', 'Latest lab paper trades', slot('labtrades', 'scroll'), slot('labtradehint', 'hint'), 'flush')}
+    ${card('s4', 'Batches', slot('labrounds', 'scroll'), '<span class="hint">built → passed → entered</span>')}</div>`,
   ai: () => `<div class="grid">${slot('aikpis', 'kpis')}
     ${card('s8', 'Model calls', slot('calls', 'scroll tall'), '<span class="hint">every request the bot sends to a model</span>', 'flush')}
     ${card('s4', 'Models', slot('models', 'rows'), '')}
@@ -357,7 +388,7 @@ function feedHtml(s) {
   const tags = GROUPS[ui.feed];
   const rows = s.logs.filter(l => (tags ? tags.includes(l.tag) : l.tag !== 'status')).slice(-160).reverse();
   if (!rows.length) return empty('Nothing here yet.');
-  return rows.map(l => `<div class="ln ${l.level === 'info' ? (l.tag === 'trade' ? 'hi' : '') : l.level}"><span class="tm">${hms(l.ts)}</span><span class="tg">${esc(l.tag)}</span><span class="msg">${esc(l.msg)}</span></div>`).join('');
+  return rows.map(l => `<div class="ln ${l.level === 'info' ? (l.tag === 'trade' ? 'hi' : '') : l.level}"><span class="tm">${hms(l.ts)}</span><span class="tg"><b class="${l.tag === 'lab' || l.tag === 'evolve' ? 'acc' : ''}">${esc(l.tag)}</b></span><span class="msg">${esc(l.msg)}</span></div>`).join('');
 }
 
 // ---------------------------------------------------------------- equity chart
@@ -413,7 +444,7 @@ const RENDER = {
       ['Today', sg(day, 2, '%'), `${sgUsd(s.equity - s.dayStartEquity)} since 00:00 UTC`],
       ['Closed trades', sgUsd(t.pnl || 0), t.n ? `${t.n} trades · ${((t.wins / t.n) * 100).toFixed(0)}% won · ${sg(t.sum_r || 0, 1, 'R')}` : 'none closed yet'],
       ['Open now', `${s.positions.length}<span class="mut" style="font-size:15px"> / ${s.risk.limits.maxOpenPositions}</span>`, (s.positions.length ? `${sgUsd(upnl)} unrealised · ${usd(s.risk.openNotional, 0)} size` : 'no positions') + (s.pending.length ? ` · ${s.pending.length} order${s.pending.length === 1 ? '' : 's'} waiting` : '')],
-      ['Strategies', `${act}<span class="mut" style="font-size:15px"> active</span>`, `${s.strategies.filter(x => x.forward && x.forward.state === 'proven').length} proven on paper · generation ${s.generation}`],
+      ['Strategies', `${act}<span class="mut" style="font-size:15px"> active</span>`, `${s.strategies.filter(x => x.forward && x.forward.state === 'proven').length} proven · ${s.lab.candidates.length} in the lab`],
     ].map(([l, v, sub]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`).join(''));
 
     put('ranges', `<div class="seg">${[[1, '1H'], [6, '6H'], [24, '24H'], [168, '7D'], [0, 'All']].map(([h, l]) => `<button data-act="range" data-v="${h}" class="${ui.range === h ? 'on' : ''}">${l}</button>`).join('')}</div>`);
@@ -430,6 +461,7 @@ const RENDER = {
       row('Paper tests', `${s.shadow.open.length} running`, `${s.strategies.filter(x => x.forward).reduce((a, x) => a + x.forward.total, 0)} strategy trades scored so far`, s.shadow.open.length ? 'good' : ''),
       row('AI', !s.ai.enabled ? 'off — no key' : d.aiBusy ? `thinking (${d.aiBusy})` : s.ai.usdToday >= s.ai.budget ? 'budget used up' : 'ready', s.ai.enabled ? `${usd(s.ai.usdToday, 3)} of ${usd(s.ai.budget, 0)} today · ${s.ai.callsToday} calls` : 'rules only', !s.ai.enabled ? 'warn' : d.aiBusy ? 'busy' : s.ai.usdToday >= s.ai.budget ? 'warn' : 'good'),
       row('Position review', !s.ai.enabled ? 'off' : !s.positions.length ? 'nothing to review' : d.nextReviewAt > now() ? `in ${until(d.nextReviewAt)}` : 'due', '', s.ai.enabled && s.positions.length ? 'good' : ''),
+      row('Strategy lab', !s.lab.enabled ? 'off' : s.lab.running ? 'building a batch…' : `${s.lab.candidates.length} on paper`, s.lab.enabled ? `${N(s.lab.stats.tested).toLocaleString('en-US')} built · ${s.lab.stats.graduated} graduated${s.lab.nextRoundAt > now() ? ` · next batch in ${until(s.lab.nextRoundAt)}` : ''}` : 'turn it on under System → Settings', !s.lab.enabled ? '' : s.lab.running ? 'busy' : 'good'),
       row('Strategy research', d.evolving ? 'running now…' : d.nextEvolveAt > now() ? `in ${until(d.nextEvolveAt)}` : d.nextEvolveAt ? 'due' : 'off', `generation ${s.generation}`, d.evolving ? 'busy' : 'good'),
       row('Orders', d.working || d.queue ? `working · ${d.queue} queued` : s.pending.length ? `${s.pending.length} waiting to fill` : 'idle', isPaused(s) ? 'new entries are paused' : s.entry.mode === 'limit' ? `limit entries · ${s.entry.stats.filled} filled, ${s.entry.stats.missed} missed` : 'market entries', d.working || d.queue ? 'busy' : isPaused(s) ? 'warn' : 'good'),
     ].join(''));
@@ -467,15 +499,16 @@ const RENDER = {
     put('poolhint', `${list.filter(x => x.status === 'active').length} trading · ${list.filter(x => x.status !== 'active').length} benched · ${s.evolutionCfg.forward && s.evolutionCfg.forward.enabled ? `real money needs a passing backtest and ${s.evolutionCfg.forward.minTrades} profitable paper trades` : 'paper test off'} · click a row for its rules`);
     put('pool', table(['Strategy', 'Status', 'Chart', '#Backtest trades', '#Avg R', '#First half', '#Second half', '#Paper trades', '#Paper avg R', 'Paper', '#Live trades', '#Live R', '#Live P&L', 'Live', '#Size'], list.map(g => {
       const bt = g.backtest, f = g.forward, open = ui.open.has(g.id);
-      const status = g.status === 'active' ? chip(g.unproven ? 'trading · unproven' : 'trading', g.unproven ? 'warn' : 'good') : f && f.state === 'failed' ? chip('failed on paper', 'bad') : f && f.state === 'proven' ? chip('benched · proven') : chip('benched');
+      const small = g.unproven || g.probation;
+      const status = g.status === 'active' ? chip(g.unproven ? 'trading · unproven' : g.probation ? 'trading · probation' : 'trading', small ? 'warn' : 'good') : f && f.state === 'failed' ? chip('failed on paper', 'bad') : f && f.state === 'proven' ? chip('benched · proven') : chip('benched');
       const head = `<tr class="row" data-act="toggle" data-id="${esc(g.id)}"><td><b>${esc(g.id)}</b> <span class="mut">${esc(g.origin || '')}</span></td><td>${status}</td><td>${esc(g.timeframe || 'events')}</td>
         <td class="n">${bt ? bt.n : '—'}</td><td class="n">${bt ? sg(bt.avgR, 3) : '—'}</td><td class="n">${bt ? sg(bt.isAvgR, 3) : '—'}</td><td class="n">${bt ? sg(bt.oosAvgR, 3) : '—'}</td>
         <td class="n">${f && f.state !== 'off' ? `${f.n}<span class="mut"> / ${f.need}</span>` : '—'}</td><td class="n">${f && f.n ? sg(f.avgR, 3) : '—'}</td><td>${f ? rbars(f.recent) : '<span class="mut">—</span>'}</td>
-        <td class="n">${g.live.trades}</td><td class="n">${sg(g.live.sumR, 2)}</td><td class="n">${sgUsd(g.live.pnl)}</td><td>${rbars(g.live.recent)}</td><td class="n">${(g.weight * (g.unproven ? s.evolutionCfg.forward.unprovenSizeMult ?? 0.6 : 1)).toFixed(2)}×</td></tr>`;
+        <td class="n">${g.live.trades}</td><td class="n">${sg(g.live.sumR, 2)}</td><td class="n">${sgUsd(g.live.pnl)}</td><td>${rbars(g.live.recent)}</td><td class="n">${(g.weight * (small ? s.evolutionCfg.forward.unprovenSizeMult ?? 0.6 : 1)).toFixed(2)}×</td></tr>`;
       if (!open) return head;
       const r = g.rules;
       return head + `<tr class="detail"><td colspan="15"><div>${esc(g.description || '')}</div>${r ? `<div style="margin-top:10px"><span class="mut">Go long when</span><br>${rules(r.long)}</div><div style="margin-top:8px"><span class="mut">Go short when</span><br>${rules(r.short)}</div>
-        <div class="facts"><span>Stop <b>${r.stopAtr}× ATR</b></span><span>Target <b>${r.tpAtr}× ATR</b></span><span>Max hold <b>${r.maxHoldBars} bars</b></span><span>Leverage <b>${r.leverage}×</b></span>${bt ? `<span>Tested over <b>${bt.days} days</b></span><span>Win rate <b>${bt.win}%</b></span><span>Worst run <b>${bt.maxDdR}R</b></span>${bt.fillPct != null ? `<span>Entry orders filled <b>${bt.fillPct}%</b></span>` : ''}` : ''}${g.parent ? `<span>Mutated from <b>${esc(g.parent)}</b></span>` : ''}</div>
+        <div class="facts"><span>Stop <b>${r.stopAtr}× ATR</b></span><span>Target <b>${r.tpAtr}× ATR</b></span><span>Max hold <b>${r.maxHoldBars} bars</b></span><span>Leverage <b>${r.leverage}×</b></span>${bt ? `<span>Tested over <b>${bt.days} days</b></span><span>Win rate <b>${bt.win}%</b></span><span>Worst run <b>${bt.maxDdR}R</b></span>${bt.fillPct != null ? `<span>Entry orders filled <b>${bt.fillPct}%</b></span>` : ''}` : ''}${g.parent ? `<span>Derived from <b>${esc(g.parent)}</b></span>` : ''}${g.lab ? `<span>Graduated from the lab <b>${ago(g.lab.graduatedAt)} ago</b> after ${g.lab.paper.n} paper trades at ${g.lab.paper.avgR > 0 ? '+' : ''}${g.lab.paper.avgR}R avg</span>` : ''}</div>
         ${f && f.state !== 'off' ? `<div class="facts"><span>Paper test ${fwdChip(f)}</span><span>Paper trades <b>${f.total}</b> all time</span><span>Last ${f.n}: <b>${f.wins} won</b>, total <b>${f.sumR > 0 ? '+' : ''}${f.sumR}R</b></span><span>Entry orders that never filled <b>${f.missed}</b></span></div>` : ''}` : '<div class="facts"><span>Trades on events, not on candle rules, so it has no backtest.</span></div>'}</td></tr>`;
     }), 'No strategies.'));
     const sh = s.shadow, KIND = { strategy: 'strategy', wallet: 'whale copy', veto: 'AI veto' }, ref = t => (t.kind === 'wallet' ? `<span class="mono">${addr(t.ref)}</span>` : t.kind === 'veto' ? '<span class="mut">refused by the AI</span>' : esc(t.ref));
@@ -490,6 +523,60 @@ const RENDER = {
       ${h.rejected.length ? `<div class="more">${h.rejected.length} candidate${h.rejected.length === 1 ? '' : 's'} rejected: ${h.rejected.slice(0, 6).map(r => `${esc(r.name)} <span class="mut">(${esc(r.why)}${r.backtest ? `, ${esc(r.backtest.avgR ?? '')}R avg` : ''})</span>`).join(', ')}</div>` : ''}${h.notes ? `<div class="more mut">${esc(h.notes)}</div>` : ''}</div>`).join('') : empty('No research round yet.'));
     put('lessons', s.lessons.length ? s.lessons.map((l, i) => `<div class="item"><div class="meta"><span>${i + 1}</span></div>${esc(l)}</div>`).join('') : empty(s.ai.enabled ? 'The AI writes lessons after enough trades have closed.' : 'Needs an OpenRouter key.'));
     put('retired', table(['Strategy', 'Retired', '#Live trades', '#Live R', 'Why'], s.retired.map(r => [`<b>${esc(r.id)}</b>`, r.at ? `${ago(r.at)} ago` : '—', r.live?.trades ?? 0, sg(r.live?.sumR ?? 0, 2), `<span class="t2">${esc(r.why || '')}</span>`]), 'Nothing retired yet.'));
+  },
+
+  lab(s) {
+    const L = s.lab, st = L.stats, R = L.rules, num = v => N(v).toLocaleString('en-US');
+    const live = s.strategies.filter(x => x.origin === 'lab' && x.status === 'active').length, inPool = s.strategies.filter(x => x.origin === 'lab').length;
+    const share = (a, b) => { const p = b ? (a / b) * 100 : 0; return `${p >= 10 ? p.toFixed(0) : p >= 1 ? p.toFixed(1) : p.toFixed(2)}%`; };
+    const steps = [
+      ['Built and backtested', st.tested, `${num(st.rounds)} batch${st.rounds === 1 ? '' : 'es'} of ${num(R.batchSize)}`],
+      ['Passed the backtest', st.passed, st.tested ? `${share(st.passed, st.tested)} of those built` : 'none yet'],
+      ['Reached the paper test', st.entered, `${L.candidates.length} of ${L.slots} slots in use`],
+      ['Graduated', st.graduated, st.entered ? `${num(st.culled)} dropped so far` : 'none yet'],
+      ['Trading on the account', live, inPool ? `${inPool} lab strateg${inPool === 1 ? 'y' : 'ies'} in the pool` : 'none yet'],
+    ];
+    const mx = Math.log10(Math.max(10, st.tested) + 1);
+    put('labfunnel', `<div class="funnel" role="img" aria-label="How many strategies made it through each stage">${steps.map(([l, v, sub]) => `<div class="fstep"><div class="fl">${l}</div><div class="fv">${num(v)}</div><div class="fs">${sub}</div><div class="fb" title="Bar length on a logarithmic scale"><i style="width:${v > 0 ? Math.max(3, (Math.log10(v + 1) / mx) * 100).toFixed(0) : 0}%"></i></div></div>`).join('')}</div>`);
+    put('labhint', !L.enabled ? 'switched off — turn it on under System → Settings' : L.running ? 'building a batch now…' : L.candidates.length >= L.slots ? `all ${L.slots} paper slots are busy · a slot frees up when a candidate graduates or is dropped` : L.nextRoundAt > now() ? `next batch in ${until(L.nextRoundAt)} · free, no AI calls` : 'next batch due');
+
+    const SORT = { edge: ['Clearest edge', (a, b) => (b.paper.n ? 1 : 0) - (a.paper.n ? 1 : 0) || b.paper.t - a.paper.t || b.bt.t - a.bt.t], trades: ['Most trades', (a, b) => b.paper.n - a.paper.n || b.paper.t - a.paper.t], backtest: ['Best backtest', (a, b) => b.bt.t - a.bt.t], newest: ['Newest', (a, b) => b.createdAt - a.createdAt] };
+    put('labsort', `<div class="seg">${Object.entries(SORT).map(([k, v]) => `<button data-act="labsort" data-v="${k}" class="${ui.labSort === k ? 'on' : ''}">${v[0]}</button>`).join('')}</div>`);
+    const ORIGIN = { random: 'new combination', mutation: 'mutation', cross: 'cross' };
+    const standing = p => (p.n < R.minPaperTrades ? (p.n && p.sumR < 0 ? chip('behind', 'warn') : p.n ? chip('ahead so far') : chip('waiting for a signal'))
+      : p.avgR >= R.minAvgR && p.t >= R.minT ? (p.days >= R.minDays ? chip('graduating', 'good') : chip(`needs ${R.minDays - p.days} more day${R.minDays - p.days === 1 ? '' : 's'}`, 'acc')) : p.avgR > 0 ? chip('positive, not clear yet') : chip('losing', 'bad'));
+    const cands = [...L.candidates].sort(SORT[ui.labSort][1]);
+    const traded = cands.filter(c => c.paper.n).length, ahead = cands.filter(c => c.paper.n && c.paper.sumR > 0).length;
+    put('labcandhint', cands.length ? `${cands.length} candidates · ${traded} have traded · ${ahead} ahead · ${s.shadow.lab.open} paper trades open · click a row for its rules` : '');
+    put('labcands', table(['Candidate', '#Backtest trades', '#Backtest avg R', '#Backtest t', 'Paper trades', '#Paper avg R', 'Edge (t-score)', 'Last results', 'In test', 'Standing'], cands.map(c => {
+      const p = c.paper, b = c.bt, open = ui.open.has(c.id);
+      const head = `<tr class="row" data-act="toggle" data-id="${esc(c.id)}"><td><b>${esc(c.id)}</b><div class="mut" style="font-size:11.5px">${esc(c.timeframe)} chart · ${esc(ORIGIN[c.origin] || c.origin)}${c.open ? ` · ${c.open} paper trade${c.open === 1 ? '' : 's'} open` : ''}</div></td>
+        <td class="n">${b.n}</td><td class="n">${sg(b.avgR, 3)}</td><td class="n">${b.t != null ? b.t.toFixed(1) : '—'}</td>
+        <td><div class="cellbar"><span class="num">${p.n}</span><span class="mut"> / ${R.minPaperTrades}</span>${meter(p.n, R.minPaperTrades, p.n >= R.minPaperTrades ? 'good' : '')}</div></td>
+        <td class="n">${p.n ? sg(p.avgR, 3) : '—'}</td>
+        <td><div class="cellbar">${p.n > 1 ? `<span class="num ${cls(p.t)}">${p.t > 0 ? '+' : p.t < 0 ? '−' : ''}${Math.abs(p.t).toFixed(2)}</span>` : '<span class="mut">—</span>'}<span class="mut"> / ${R.minT}</span>${meter(Math.max(0, p.t), R.minT, p.t >= R.minT ? 'good' : '')}</div></td>
+        <td>${rbars(p.recent)}</td><td>${ago(c.createdAt)}</td><td>${standing(p)}</td></tr>`;
+      if (!open) return head;
+      const r = c.rules;
+      return head + `<tr class="detail"><td colspan="10"><div>${esc(c.description || '')}</div><div style="margin-top:10px"><span class="mut">Go long when</span><br>${rules(r.long)}</div><div style="margin-top:8px"><span class="mut">Go short when</span><br>${rules(r.short)}</div>
+        <div class="facts"><span>Stop <b>${r.stopAtr}× ATR</b></span><span>Target <b>${r.tpAtr}× ATR</b></span><span>Max hold <b>${r.maxHoldBars} bars</b></span><span>Backtest first half <b>${b.isAvgR > 0 ? '+' : ''}${b.isAvgR}R</b>, second half <b>${b.oosAvgR > 0 ? '+' : ''}${b.oosAvgR}R</b></span><span>Win rate <b>${b.win}%</b></span>${b.fillPct != null ? `<span>Entry orders filled <b>${b.fillPct}%</b></span>` : ''}${c.parent ? `<span>Derived from <b>${esc(c.parent)}</b></span>` : ''}</div>
+        <div class="facts"><span>Paper record <b>${p.n} trades</b>, ${p.wins} won, total <b>${p.sumR > 0 ? '+' : ''}${p.sumR}R</b> on ${p.days} day${p.days === 1 ? '' : 's'}</span><span>Entry orders that never filled <b>${p.missed}</b></span></div></td></tr>`;
+    }), L.enabled ? 'No candidates yet. The first batch is built a few seconds after the bot starts; only strategies with a clearly profitable backtest get a paper slot.' : 'The strategy lab is switched off.'));
+
+    const rec = (x, tone, label) => `<div class="item"><div class="meta"><span>${ago(x.at)} ago</span>${chip(label, tone)}<span>${esc(x.timeframe)} · ${x.days} day${x.days === 1 ? '' : 's'} in test</span></div><b>${esc(x.poolId || x.id)}</b><div class="more">${esc(x.why)}</div></div>`;
+    put('labgrads', L.graduates.length ? L.graduates.map(x => rec(x, 'good', 'graduated')).join('') : empty(`Nothing has graduated yet. A candidate needs ${R.minPaperTrades} paper trades with a clear profit, which takes days.`));
+    put('labdropped', L.dropped.length ? L.dropped.map(x => rec(x, '', 'dropped')).join('') : empty('Nothing dropped yet.'));
+    put('labrules', [
+      row('Each batch', `${num(R.batchSize)} strategies`, `every ${R.everyMinutes} min · ${L.blocks.triggers} entry triggers combined with ${L.blocks.filters} filters, plus mutations and crosses of what is working`),
+      row('To get a paper slot', `t-score ≥ ${R.minBacktestT}`, 'in the backtest, and profitable in both halves of the history'),
+      row('To graduate', `${R.minPaperTrades}+ paper trades`, `averaging at least +${R.minAvgR}R with a t-score ≥ ${R.minT}, on ${R.minDays}+ different days`),
+      row('Dropped when', 'losing or unclear', `negative after ${R.minPaperTrades} trades, no clear edge after ${R.maxPaperTrades}, or ${R.maxAgeDays} days old`),
+      row('After graduating', 'probation', `reduced size for the first ${R.probationTrades} real trades; benched again if the paper record turns negative`),
+      row('What a t-score is', 'luck check', 'how many standard errors the average result sits above zero: near 0 could be luck, 2 or more rarely is'),
+    ].join(''));
+    put('labtradehint', `simulated on live prices, no money · ${s.shadow.lab.open} open`);
+    put('labtrades', table(['Closed', 'Candidate', 'Market', 'Side', '#Entry', '#Exit', '#Result', 'Ended'], s.shadow.lab.closed.map(t => [`${ago(t.closedAt)} ago`, esc(t.ref), `<b>${esc(t.coin)}</b>`, side(t.side), px(t.entry), px(t.exit), sg(t.r, 2, 'R'), chip(exitName(t.reason), exitTone(t.reason))]), 'No lab paper trade has closed yet.'));
+    put('labrounds', L.rounds.length ? L.rounds.map(r => `<div class="item"><div class="meta"><span>${ago(r.at)} ago</span><span>${(r.ms / 1000).toFixed(1)}s</span></div>${r.free ? `<span class="num"><b>${num(r.tested)}</b> built → <b>${r.passed}</b> passed → <b>${r.entered}</b> entered</span>${r.best ? `<div class="more">best: ${esc(r.best.name)} <span class="mut">(${r.best.avgR > 0 ? '+' : ''}${r.best.avgR}R avg over ${r.best.n} backtest trades, t ${r.best.t})</span></div>` : ''}` : '<span class="t2">Skipped: every paper slot was busy.</span>'}</div>`).join('') : empty('No batch built yet.'));
   },
 
   ai(s) {
@@ -682,8 +769,8 @@ async function saveSettings() {
 function render() {
   const s = S;
   const navHtml = VIEWS.map(([id, label, icon]) => {
-    const badge = !s ? '' : id === 'positions' ? s.positions.length || '' : id === 'strategies' ? s.strategies.filter(x => x.status === 'active').length : id === 'whales' ? s.whales.following || '' : '';
-    return `<button data-act="view" data-v="${id}" class="${ui.view === id ? 'on' : ''}"><svg viewBox="0 0 24 24">${icon}</svg>${label}<span class="badge">${badge}</span></button>`;
+    const badge = !s ? '' : id === 'positions' ? s.positions.length || '' : id === 'strategies' ? s.strategies.filter(x => x.status === 'active').length : id === 'whales' ? s.whales.following || '' : id === 'lab' ? s.lab.candidates.length || '' : '';
+    return `${SECTIONS[id] ? `<div class="ns">${SECTIONS[id]}</div>` : ''}<button data-act="view" data-v="${id}" class="${ui.view === id ? 'on' : ''}" title="${label} — press ${VIEWS.findIndex(v => v[0] === id) + 1}"><svg viewBox="0 0 24 24">${icon}</svg>${label}<span class="badge">${badge}</span></button>`;
   }).join('');
   if (painted.get('#nav') !== navHtml) { $('nav').innerHTML = navHtml; painted.set('#nav', navHtml); }
   if (!s) return;
@@ -692,6 +779,12 @@ function render() {
   $('b-pause').textContent = isPaused(s) ? 'Resume entries' : 'Pause entries';
   $('sub').textContent = `${s.mode === 'paper' ? 'Paper trading — simulated money on live prices' : s.mode === 'testnet' ? 'Testnet — real orders, test money' : 'LIVE — real money'} · up ${ago(s.startedAt)}`;
   $('who').innerHTML = `${esc(s.mode)} mode<br>updated ${hms(s.now)}`;
+  // Account at a glance on every page except the overview, which already leads with these numbers.
+  const dayPct = s.dayStartEquity ? (s.equity / s.dayStartEquity - 1) * 100 : 0, upnl = s.positions.reduce((a, p) => a + p.pnl, 0);
+  const tickHtml = ui.view === 'overview' ? '' : `<div><small>Equity</small><b>${usd(s.equity)}</b></div><div><small>Today</small><b>${sg(dayPct, 2, '%')}</b></div><div><small>Open positions</small><b>${s.positions.length ? `${s.positions.length} · ${sgUsd(upnl)}` : '<span class="mut">none</span>'}</b></div>`;
+  if (painted.get('#ticker') !== tickHtml) { $('ticker').innerHTML = tickHtml; $('ticker').style.display = tickHtml ? '' : 'none'; painted.set('#ticker', tickHtml); }
+  const title = `${s.ready ? `${dayPct > 0 ? '+' : dayPct < 0 ? '−' : ''}${Math.abs(dayPct).toFixed(2)}% · ` : ''}Perpy`;
+  if (document.title !== title) document.title = title;
   const last = s.logs.length ? s.logs[s.logs.length - 1].msg : '';
   const bannerHtml = offline ? '<div class="banner bad">Lost contact with the bot. Showing the last data received.<small>It will reconnect by itself.</small></div>'
     : !s.ready ? `<div class="banner">Starting up. The first start downloads weeks of price history and takes about two minutes.<small>${esc(last)}</small></div>`
@@ -738,6 +831,8 @@ const ACT = {
   toggle: el => { const id = el.dataset.id; ui.open.has(id) ? ui.open.delete(id) : ui.open.add(id); render(); },
   pause: () => (S && isPaused(S) ? cmd('resume', null, 'Entries resumed.') : cmd('pause', null, 'New entries paused. Open positions keep their stops.')),
   evolve: () => cmd('evolve', null, 'Research round started — watch the Strategies page.'),
+  labround: () => (S && S.lab.running ? toast('A batch is already being built.') : S && !S.lab.enabled ? toast('The strategy lab is switched off (System → Settings).') : cmd('labround', null, 'Building a new batch of strategies…')),
+  labsort: el => { ui.labSort = el.dataset.v; render(); },
   flatten: async () => { if (S && !S.positions.length && !S.pending.length) return toast('There are no open positions or orders.'); if (await ask('Close every position?', 'All open positions are closed at the market price right now, and orders waiting to fill are cancelled.', 'Close all')) cmd('flatten', null, 'Closing all positions…'); },
   close: async el => { const c = el.dataset.coin; if (await ask(`Close ${c}?`, 'The position is closed at the market price right now.', 'Close position')) cmd('close', c, `Closing ${c}…`); },
   cancel: el => cmd('cancel', el.dataset.coin, `${el.dataset.coin} order cancelled.`),
@@ -756,7 +851,13 @@ document.addEventListener('click', ev => {
   if (el.dataset.act === 'toggle' && window.getSelection().toString()) return; // selecting text in a row is not a click
   ev.preventDefault(); ACT[el.dataset.act](el);
 });
-document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && CH && !$('modal').classList.contains('on')) closeChart(); });
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && CH && !$('modal').classList.contains('on')) return closeChart();
+  // 1–9 switch pages, unless the user is typing or a dialog is open.
+  if (ev.ctrlKey || ev.metaKey || ev.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(ev.target.tagName) || CH || $('modal').classList.contains('on')) return;
+  const v = VIEWS[+ev.key - 1];
+  if (v && v[0] !== ui.view) { ui.view = v[0]; history.replaceState(null, '', `#${ui.view}`); mount(); window.scrollTo(0, 0); }
+});
 window.addEventListener('resize', () => { if (ui.view === 'overview') { painted.delete('chart'); render(); } if (CH) drawChart(); });
 window.addEventListener('hashchange', () => { const v = location.hash.slice(1); if (v !== ui.view && SKELETON[v]) { ui.view = v; mount(); } });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });

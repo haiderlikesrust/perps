@@ -74,6 +74,21 @@ try {
     console.log(`\nBacktest over ~${rows[0]?.backtest.days ?? '?'} days, ${market.universe.length} coins, ${cfg.entry.mode} entries, after fees + slippage. R = profit ÷ risk per trade. fill% = signals whose entry order would have filled.`);
     table(rows.map(s => btRow(s, robust)));
     process.exit(0);
+  } else if (cmd === 'lab') {
+    // One strategy-lab round right now: build a batch, backtest it, show what would enter the paper test.
+    const { StrategyPool } = await import('./strategies/pool.js');
+    const { StrategyLab } = await import('./strategies/lab.js');
+    const { ShadowBook } = await import('./shadow.js');
+    const market = await loadMarket();
+    const lab = new StrategyLab(cfg);
+    const n = Number(process.argv[3]);
+    if (n > 0) cfg.lab.batchSize = Math.min(20000, Math.round(n));
+    const r = await lab.round({ market, pool: new StrategyPool(), shadow: new ShadowBook(cfg, market) });
+    if (!r) { console.log('The strategy lab is switched off (config.js → lab.enabled).'); process.exit(0); }
+    console.log(`
+Built ${r.generated} strategies, backtested ${r.tested} new ones in ${(r.ms / 1000).toFixed(1)} s: ${r.passed} passed (${r.tested ? ((r.passed / r.tested) * 100).toFixed(1) : 0}%), ${r.entered.length} entered the paper test (${lab.candidates.length}/${cfg.lab.maxPaper} slots in use).`);
+    table(lab.candidates.filter(c => r.entered.includes(c.id)).map(c => ({ candidate: c.id, tf: c.timeframe, origin: c.origin, trades: c.backtest.all.n, 't-score': c.backtest.all.t, 'fill%': c.backtest.fillPct, avgR: c.backtest.all.avgR, 'in-sample avgR': c.backtest.is.avgR, 'out-of-sample avgR': c.backtest.oos.avgR, long: c.long.map(x => x.join(' ')).join(' & ') })));
+    process.exit(0);
   } else if (cmd === 'status') {
     const { Journal } = await import('./journal.js');
     const j = new Journal();
@@ -95,7 +110,7 @@ try {
     const { selftest } = await import('./selftest.js');
     process.exit((await selftest(cfg)) ? 0 : 1);
   } else {
-    console.log('Usage: node src/main.js [run | backtest | evolve | status | selftest | reset-paper]');
+    console.log('Usage: node src/main.js [run | backtest | evolve | lab [batch size] | status | selftest | reset-paper]');
     process.exit(1);
   }
 } catch (e) {

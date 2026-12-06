@@ -35,6 +35,7 @@ The web UI shows everything the bot is doing, live:
 - **Overview** — equity, today's result, open positions, a "right now" panel (next scan, feeds, AI, order queue) and a live activity feed.
 - **Positions** — each position with its stop, entry, price and target on one bar, entry orders still waiting to fill, why each was opened, close / cancel buttons, and every closed trade. Click a trade to see it on a candle chart with its entry, stop, target and exit. Results are also broken down by hour of day, market, strategy and how the trade ended.
 - **Strategies** — the pool with backtest, paper-test and live results; click a row to read its rules. The paper trades behind those records, evolution rounds and the AI's lessons.
+- **Lab** — the strategy factory: how many strategies were built, how many survived the backtest, every candidate now trading on paper with its record and how close it is to graduating, and what graduated or was dropped.
 - **AI** — spend against the daily cap, every model call with its answer, each approve / veto decision, and what the vetoed trades would have made.
 - **News**, **Whales**, **Market** — headlines and AI verdicts, followed accounts with their positions and what copying each one has earned on paper, tracked markets.
 - **System** — connection health, risk limits in use, the full log, backups, and a **Settings** form: risk limits, entry orders, AI budget, news, whale and strategy thresholds can be changed there and apply at once, without a restart. Changes are saved in `data/settings.json` and override `config.js`; every setting has a fixed allowed range. The trading mode (paper / testnet / live) can only be changed in `config.js`.
@@ -64,6 +65,7 @@ evolve by random mutation instead of AI research.
 | **Limit entries** | Rule and whale trades go in as post-only limit orders at the best bid / ask: a third of the fee and no slippage. An order that the market does not come back to is cancelled and the trade is skipped. News trades still use market orders, because there seconds matter more than the fee. Take-profits rest on the book as limit orders too; only stops cross the spread. |
 | **Evolution** | Every few hours the research model studies the scoreboard and proposes new genomes. Each is backtested with the same entry rule and fees as live trading, on an in-sample and an out-of-sample period; only ones profitable on **both** move on. |
 | **Forward test** | A backtest pass is not enough. Every strategy — live or benched — also trades on paper against live prices ("shadow trades", same entries, stops and fees). A strategy gets real money only once that paper record is profitable too, and loses it as soon as it is not. Until enough strategies have a record, the best backtested ones fill in at reduced size. |
+| **Strategy lab** | In the background the bot builds new rule strategies by the thousand: random combinations of entry triggers and filters, plus mutations and crosses of whatever is working. Each one is backtested; the few with a clearly profitable backtest trade on paper against live prices, dozens side by side. A candidate whose paper record is clearly profitable graduates into the strategy pool and starts trading at reduced size; the rest are thrown away. It uses no AI calls, so it costs nothing. See below. |
 | **Whale tracking** | Scans the public leaderboard for consistently profitable, actively trading accounts (filters out market makers) and watches them through a live fill stream, so a move is seen about a second after it happens (a slower full poll runs as a backstop). Large new positions can be copied — and their exits. |
 | **Copy scoring** | Every large move of every followed account is also copied on paper. An account whose copies lose money is no longer copied with real money (it stays watched and can earn its way back), and at the next leaderboard scan it is replaced. |
 | **News** | Tree of Alpha push feed (tweets, exchange announcements, gov, blogs), Binance listing API and RSS. A fast model classifies each fresh headline in about a second; strong ones are traded immediately. |
@@ -74,6 +76,31 @@ evolve by random mutation instead of AI research.
 
 AI-written strategies are **data, not code**: they can only compare indicators from a fixed list, so a bad or malicious
 model reply can't execute anything. Headlines are treated as untrusted text and every model reply is validated and clamped.
+
+## The strategy lab (config.js → `lab`)
+
+The AI researcher proposes a handful of strategies every few hours. The lab is the brute-force counterpart: every 30
+minutes it builds 1,000 strategies, backtests all of them in about a second, and gives the best survivors one of 60
+paper-trading slots. Paper trades use live prices, the same entry orders, stops, targets and fees as real trades, and no
+money. Real trading carries on untouched while this runs.
+
+A candidate **graduates** when it has at least 20 paper trades on 3 or more different days, averages +0.1R or better,
+and that average is at least 2 standard errors above zero (its "t-score"). It then joins the strategy pool with its
+paper record and trades at reduced size for its first 5 real trades. A candidate is **dropped** when it is down 4R
+after 8 trades, negative after 20, still unclear after 120, or 14 days old. A graduate that later turns negative on
+paper is benched like any other strategy.
+
+Why the bars are this strict: try enough random ideas and some will look brilliant by luck alone. On real data only
+about 0.2% of generated strategies pass the backtest bar, which is close to what luck alone would produce. The backtest
+therefore only decides who gets a paper slot; the paper test, on prices nobody had seen when the strategy was built, is
+what counts. Even so, some graduates will be lucky rather than good, which is why they start small and stay on watch.
+
+```powershell
+npm run lab
+```
+Builds and screens one batch right now and prints what entered the paper test.
+
+Every threshold is on the dashboard's System page under **Strategy lab**.
 
 ## Risk controls (config.js → `risk`)
 
@@ -159,7 +186,7 @@ Smarter: give `decisionModel` a bigger one.
 config.js            all settings
 .env                 your keys (never commit)
 src/engine.js        orchestration: signals → AI → risk → orders
-src/strategies/      genome DSL, seeds, backtester, strategy pool
+src/strategies/      genome DSL, seeds, backtester, strategy pool, strategy lab (lab.js)
 src/ai/              OpenRouter client, prompts, evolver
 src/news.js          real-time news sources
 src/wallets.js       leaderboard scan + account tracking
@@ -168,7 +195,7 @@ src/shadow.js        paper forward tests: strategies, whale copies, AI vetoes
 src/risk.js          sizing, exposure limits and circuit breakers
 src/settings.js      what the dashboard may change, and within which range
 src/selftest.js      the testnet / AI self-check
-data/                journal.db (trades), strategies.json (the evolving pool), shadow.json (paper tests),
+data/                journal.db (trades), strategies.json (the evolving pool), shadow.json (paper tests), lab.json (lab candidates),
                      settings.json (dashboard changes), backups/, bot.log, candle cache
 ```
 
@@ -179,4 +206,5 @@ data/                journal.db (trades), strategies.json (the evolving pool), s
 - Copying whales means entering after them, at a worse price, without knowing their hedges on other venues.
 - Paper fills are optimistic compared with a real order book, especially on small coins. Limit orders are simulated conservatively (they fill only once the market has traded through their price), but queue position on a real book is still unknowable.
 - Limit entries miss trades: the ones that run away without looking back never fill, and those are often the best ones. The backtest and the paper test both account for that, but it is a real cost.
+- The strategy lab tests thousands of ideas, so some of what graduates is luck. The strict bars, the paper test and the reduced starting size limit the damage; they do not remove it.
 - The paper forward test needs time — a 1-hour strategy can take a week or more to collect enough trades to be judged.

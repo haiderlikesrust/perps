@@ -10,6 +10,7 @@ import { LLM } from './ai/openrouter.js';
 import { Brain } from './ai/brain.js';
 import { evolve, evaluateAll, reflect, robust, rank, forwardState } from './ai/evolver.js';
 import { ShadowBook } from './shadow.js';
+import { StrategyLab } from './strategies/lab.js';
 import { roundTrip } from './costs.js';
 import { runBackup, backupStatus } from './backup.js';
 import { NewsFeed, keywordClassify } from './news.js';
@@ -37,6 +38,7 @@ export class Engine {
     this.wallets = new WalletTracker(cfg, this.mainInfo, this.market, this.mainWs);
     this.shadow = new ShadowBook(cfg, this.market); // paper forward tests: strategies, whale copies, AI vetoes
     this.wallets.copyStat = address => this.shadow.stat('wallet', address);
+    this.lab = new StrategyLab(cfg);                // builds, screens and paper-tests new strategies in the background
     this.stateFile = `state.${this.mode}.json`;
     this.state = readJson(this.stateFile, { meta: {}, cooldowns: {}, peakEquity: 0, day: '', dayStartEquity: 0, lossStreak: 0, pausedUntil: 0, halted: null, dayHalted: false, manualPause: false });
     this.state.pending ??= {};                                        // coin -> entry order resting on the book
@@ -86,6 +88,8 @@ export class Engine {
     this.every(30e3, () => { const m = this.cfg.ai.reviewMinutes; if (m > 0 && Date.now() - this.lastReviewAt >= m * 60e3) { this.lastReviewAt = Date.now(); return this.review(); } }, false);
     this.every(600e3, () => { if (this.cfg.evolution.enabled && Date.now() - this.pool.lastEvolvedAt > this.cfg.evolution.everyHours * 3600e3) return this.evolveNow(); return this.rerank(); }, false);
     this.every(3600e3, () => { if (this.cfg.backup?.enabled) runBackup(this.journal, this.cfg.backup); }, true);
+    this.every(60e3, () => { if (this.lab.due() && !this.evolving) return this.labRound(); }, false);
+    setTimeout(() => { if (!this.stopped && this.lab.due()) this.labRound().catch(e => log('lab', e.stack || e.message, 'error')); }, 8000);
     this.status();
     this.ready = true;
   }
@@ -95,7 +99,7 @@ export class Engine {
     this.timers.forEach(clearInterval); clearTimeout(this.barTimer);
     this.news.stop(); this.wallets.stop(); this.ws.stop(); this.mainWs.stop(); this.market.stop();
     this.market.saveAllCaches();
-    this.shadow.save();
+    this.shadow.save(); this.lab.save();
     this.save();
     const resting = Object.keys(this.state.pending).length;
     if (resting) log('engine', `${resting} entry order(s) still resting — cancelled when the bot starts again`, 'warn');
@@ -233,6 +237,24 @@ export class Engine {
           ts: Date.now(), coin, side, strategy: g.id, reason: g.description, stopPct, tpPct, entryTtlMs: tfMs - 6000,
           leverage: g.leverage, maxHoldMs: g.maxHoldBars * tfMs, strength: clamp(0.55 + 0.05 * Math.max(0, robust(g.backtest)), 0.55, 0.8),
         });
+      }
+    }
+    // Strategy-lab candidates: paper only, never real orders.
+    if (this.cfg.lab?.enabled) {
+      for (const g of this.lab.candidates) {
+        if (!Market.tfJustClosed(g.timeframe, closedT)) continue;
+        scan.lab = (scan.lab || 0) + 1;
+        const tfMs = TIMEFRAMES[g.timeframe];
+        for (const coin of this.market.universe) {
+          const f = this.market.features(coin, g.timeframe);
+          if (!f || f.n < 220) continue;
+          const i = f.n - 1;
+          if (f.t[i] + tfMs !== closedT + BAR_MS) continue;
+          const side = signalAt(g, f, i);
+          if (!side) continue;
+          const stopPct = clamp(g.stopAtr * f.atr_pct[i], this.cfg.risk.minStopPct, this.cfg.risk.maxStopPct);
+          this.shadow.open({ kind: 'lab', ref: g.id, coin, side, stopPct, tpPct: stopPct * (g.tpAtr / g.stopAtr), maxHoldMs: g.maxHoldBars * tfMs, ttlMs: tfMs - 6000 });
+        }
       }
     }
     scan.signals = signals.length; scan.coins = this.market.universe.length; scan.found = signals.slice(0, 8).map(x => `${x.strategy} ${x.side} ${x.coin}`);
@@ -373,7 +395,10 @@ export class Engine {
 
     const asset = this.market.assets.get(sig.coin);
     // Live results scale the size up or down; a strategy without a paper track record yet trades smaller.
-    const weight = this.pool.weight(sig.strategy) * (this.pool.get(sig.strategy)?.unproven ? this.cfg.evolution.forward?.unprovenSizeMult ?? 0.6 : 1);
+    const strat = this.pool.get(sig.strategy);
+    // Smaller size while a strategy has no paper record yet, and for a lab graduate's first real trades.
+    const onProbation = !!strat?.probation && strat.live.trades < (this.cfg.lab?.probationTrades ?? 5);
+    const weight = this.pool.weight(sig.strategy) * (strat?.unproven || onProbation ? this.cfg.evolution.forward?.unprovenSizeMult ?? 0.6 : 1);
     const d = { sizeMult: weight * (0.6 + 0.8 * sig.strength), leverage: sig.leverage ?? this.cfg.risk.maxLeverage, stopPct: sig.stopPct, tpPct: sig.tpPct, note: '' };
 
     if (this.cfg.ai.approveTrades && !sig.fast && this.brain.enabled) {
@@ -621,12 +646,30 @@ miss(halt ? 'entry cancelled because trading is paused' : `limit at ${fmtPx(o.li
   /** Between evolution rounds: promote a strategy as soon as its paper record qualifies, bench it as soon as it fails. */
   rerank() {
     if (this.evolving || !this.ready) return;
+    this.labJudge();
     const m = rank({ pool: this.pool, cfg: this.cfg, shadow: this.shadow });
     if (!m.promoted.length && !m.benched.length) return;
     this.pool.save();
     this.journal.event('rerank', m);
     const why = id => { const f = forwardState(this.shadow, this.cfg, id); return f.state === 'off' ? id : `${id} (${f.avgR >= 0 ? '+' : ''}${f.avgR}R avg over ${f.n} paper trades)`; };
     log('evolve', `forward test:${m.promoted.length ? ` promoted ${m.promoted.map(why).join(', ')}` : ''}${m.benched.length ? ` benched ${m.benched.map(why).join(', ')}` : ''}`);
+  }
+
+  /** Build and screen a new batch of lab strategies, then fill the free paper-test slots with the best. */
+  async labRound() {
+    this.rerank(); // graduates and drops first, so their slots are free for this batch
+    const r = await this.lab.round({ market: this.market, pool: this.pool, shadow: this.shadow });
+    if (r && r.entered.length) this.journal.event('lab_round', { generated: r.generated, tested: r.tested, passed: r.passed, entered: r.entered, best: r.best });
+    return r;
+  }
+
+  /** Graduate lab candidates with a convincing paper record into the pool; drop the losers. */
+  labJudge() {
+    const out = this.lab.judge({ pool: this.pool, shadow: this.shadow });
+    for (const g of out.graduated) log('lab', `${g.id} graduated: ${g.why} after ${g.days} days — joins the strategy pool on probation`, 'warn');
+    if (out.dropped.length) log('lab', `dropped ${out.dropped.length}: ${out.dropped.slice(0, 4).map(d => `${d.id} (${d.why})`).join('; ')}${out.dropped.length > 4 ? '…' : ''}`);
+    if (out.graduated.length) this.journal.event('lab_graduate', { graduated: out.graduated });
+    return out;
   }
 
   status() {
@@ -689,6 +732,7 @@ miss(halt ? 'entry cancelled because trading is paused' : `limit at ${fmtPx(o.li
       entry: { mode: cfg.entry.mode, timeoutSec: cfg.entry.timeoutSec, onTimeout: cfg.entry.onTimeout, stats: this.state.entryStats, costs: roundTrip(cfg), marketCosts: roundTrip({ ...cfg, entry: { mode: 'market' } }) },
       breakdown: this.breakdown(),
       shadow: { ...this.shadow.view(), veto: this.shadow.stat('veto', 'all') },
+      lab: this.lab.view(this.shadow),
       backup: backupStatus(),
       stats: this.journal.stats(this.mode),
       trades: this.journal.closedTrades(this.mode, 80),
@@ -696,6 +740,7 @@ miss(halt ? 'entry cancelled because trading is paused' : `limit at ${fmtPx(o.li
         id: s.id, kind: s.kind, status: s.status, origin: s.origin, parent: s.parent ?? null, generation: s.generation ?? null, createdAt: s.createdAt, timeframe: s.timeframe, description: s.description,
         rules: s.kind === 'rule' ? pick(s, ['long', 'short', 'stopAtr', 'tpAtr', 'maxHoldBars', 'leverage']) : null, weight: this.pool.weight(s.id), live: s.live,
         forward: s.kind === 'rule' ? fwd(s.id) : null, unproven: !!s.unproven,
+        probation: !!s.probation && s.live.trades < (cfg.lab?.probationTrades ?? 5), lab: s.lab ?? null,
         backtest: s.backtest ? { days: s.backtest.days, fillPct: s.backtest.fillPct ?? null, n: s.backtest.all.n, avgR: s.backtest.all.avgR, sumR: s.backtest.all.sumR, win: s.backtest.all.winRate, maxDdR: s.backtest.all.maxDdR, isAvgR: s.backtest.is.avgR, oosAvgR: s.backtest.oos.avgR, robust: robust(s.backtest) } : null,
       })),
       retired: this.pool.items.filter(s => s.status === 'retired').slice(-12).reverse().map(s => ({ id: s.id, why: s.retiredWhy, at: s.retiredAt, live: s.live })),
@@ -769,13 +814,13 @@ miss(halt ? 'entry cancelled because trading is paused' : `limit at ${fmtPx(o.li
       exportedAt: new Date().toISOString(), mode: this.mode, equity: round(this.equityNow, 2),
       trades: this.journal.trades(this.mode, 100000), equityCurve: (step > 1 ? eq.filter((_, i) => i % step === 0) : eq).map(r => [r.ts, round(r.equity, 2)]),
       strategies: { generation: this.pool.generation, lessons: this.pool.lessons, items: this.pool.items, history: this.pool.history },
-      paperTests: { stats: this.shadow.stats, closed: this.shadow.closed }, followedAccounts: this.wallets.wallets, state: this.state, settingsOverrides: readJson('settings.json', {}),
+      paperTests: { stats: this.shadow.stats, closed: this.shadow.closed }, lab: { stats: this.lab.stats, candidates: this.lab.candidates, graduates: this.lab.graduates, dropped: this.lab.dropped }, followedAccounts: this.wallets.wallets, state: this.state, settingsOverrides: readJson('settings.json', {}),
     };
   }
 
   /** A setting was changed on the dashboard. The config object is shared, so most things just pick it up. */
   onSettings(changed) {
-    if (changed.some(k => k.startsWith('evolution.'))) this.rerank();
+    if (changed.some(k => k.startsWith('evolution.') || k.startsWith('lab.'))) this.rerank();
     this.breakdownCache = null;
   }
 
@@ -787,6 +832,7 @@ miss(halt ? 'entry cancelled because trading is paused' : `limit at ${fmtPx(o.li
     else if (cmd === 'cancel') { if (!this.state.pending[arg]) return false; await this.enqueue(() => this.cancelPending(arg, 'cancelled from the dashboard'), 10); }
     else if (cmd === 'backup') { runBackup(this.journal, { ...this.cfg.backup, force: true }); }
     else if (cmd === 'close') { if (!this.state.meta[arg]) return false; log('engine', `closing ${arg} (dashboard)`, 'warn'); await this.enqueue(() => this.closePosition(arg, 'manual'), 10); }
+    else if (cmd === 'labround') { if (!this.cfg.lab?.enabled || this.lab.running) return false; this.lab.lastRoundAt = 0; this.labRound().catch(e => log('lab', e.stack || e.message, 'error')); }
     else if (cmd === 'evolve') { this.evolveNow().catch(e => log('evolve', e.message, 'error')); }
     else return false;
     this.save();
