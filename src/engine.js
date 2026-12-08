@@ -8,7 +8,7 @@ import { StrategyPool } from './strategies/pool.js';
 import { signalAt } from './strategies/dsl.js';
 import { LLM } from './ai/openrouter.js';
 import { Brain } from './ai/brain.js';
-import { evolve, evaluateAll, reflect, robust, rank, forwardState } from './ai/evolver.js';
+import { evolve, evaluateAll, robust, rank, forwardState, fireLosers } from './ai/evolver.js';
 import { ShadowBook } from './shadow.js';
 import { StrategyLab } from './strategies/lab.js';
 import { roundTrip } from './costs.js';
@@ -16,6 +16,7 @@ import { runBackup, backupStatus } from './backup.js';
 import { NewsFeed, keywordClassify } from './news.js';
 import { WalletTracker } from './wallets.js';
 import { EconCalendar } from './calendar.js';
+import { tradeFacts, diagnose, tally, findings, CAUSES, REMEDY } from './ai/study.js';
 import { clamp, log, logBuffer, readJson, writeJson, round, shortAddr } from './util.js';
 
 const BAR_MS = 300e3;
@@ -45,6 +46,7 @@ export class Engine {
     this.state = readJson(this.stateFile, { meta: {}, cooldowns: {}, peakEquity: 0, day: '', dayStartEquity: 0, lossStreak: 0, pausedUntil: 0, halted: null, dayHalted: false, manualPause: false });
     this.state.pending ??= {};                                        // coin -> entry order resting on the book
     this.state.entryStats ??= { placed: 0, filled: 0, missed: 0, chased: 0 };
+    this.state.snaps ??= {};                                          // trade id -> what was known at the close, kept until its post-mortem is written
     this.lastReviewAt = Date.now(); this.breakdownCache = null;
     this.jobs = []; this.working = false;
     this.decisions = []; this.seenSignals = new Map();
@@ -189,7 +191,7 @@ export class Engine {
       const dir = m.side === 'long' ? 1 : -1;
       const riskDist = m.entry * (m.stopPct / 100);
       const R = (dir * (px - m.entry)) / riskDist;
-      m.peakR = Math.max(m.peakR ?? 0, R); m.nowR = R;
+      m.peakR = Math.max(m.peakR ?? 0, R); m.troughR = Math.min(m.troughR ?? 0, R); m.nowR = R;
       if (Date.now() - m.openedAt > m.maxHoldMs) { await this.closePosition(m.coin, 'time_stop'); continue; }
       let want = m.stop;
       const better = x => dir * (x - want) > 0;
@@ -321,6 +323,7 @@ export class Engine {
       sourceWallet: ev.address,
     };
     if (copy.muted) return this.decision(sig, 'blocked', `copying ${shortAddr(ev.address)} has lost money on paper (${copy.sumR}R over its last ${copy.n} copies) — watching only`);
+    if (this.cfg.risk.provenOnly && !copy.proven) return this.decision(sig, 'blocked', `copying ${shortAddr(ev.address)} is not proven on paper yet (${copy.n} of ${w.copyScore?.minTrades ?? 6} paper copies${copy.n ? `, ${copy.avgR >= 0 ? '+' : ''}${copy.avgR}R avg` : ''})`);
     await this.handleSignal(sig);
   }
 
@@ -353,7 +356,13 @@ export class Engine {
     if (Date.now() - item.ts > this.cfg.news.maxAgeSec * 1500) return;
     if (!(await this.market.ensureCoin(coin))) return;
 
-    const stopPct = clamp(3 * this.market.atrPct(coin, '5m', 0.4), 0.6, 3);
+    const stopPct = clamp(3 * this.market.atrPct(coin, '5m', 0.4), Math.max(0.6, this.cfg.risk.minStopPct), Math.max(3, this.cfg.risk.minStopPct));
+    // Every tradeable headline is traded on paper too, so the news feed earns a record like everything else.
+    this.shadow.open({ kind: 'news', ref: 'all', coin, side: v.direction, stopPct, tpPct: stopPct * 2.5, maxHoldMs: v.horizonMin * 60e3, market: true });
+    const rec = this.shadow.stat('news', 'all'), need = this.cfg.news.paper ?? { minTrades: 8, minAvgR: 0 };
+    if (this.cfg.risk.provenOnly && !(rec.n >= need.minTrades && rec.avgR > need.minAvgR)) {
+      return this.decision({ coin, side: v.direction, strategy: 'news' }, 'blocked', `news trading is not proven on paper yet (${rec.n} of ${need.minTrades} paper trades${rec.n ? `, ${rec.avgR >= 0 ? '+' : ''}${rec.avgR}R avg` : ''}) — ${v.summary || item.text.slice(0, 80)}`);
+    }
     await this.handleSignal({
       ts: Date.now(), coin, side: v.direction, strategy: 'news', strength: clamp(score, 0, 1), stopPct, tpPct: stopPct * 2.5,
       maxHoldMs: v.horizonMin * 60e3, reason: `${item.source}: ${v.summary || item.text.slice(0, 120)}`, fast: true, priority: 9, ttlMs: 45e3,
@@ -421,8 +430,12 @@ export class Engine {
         }
         d.sizeMult = weight * ai.sizeMult;
         if (ai.leverage) d.leverage = ai.leverage;
-        if (ai.stopPct) d.stopPct = clamp(ai.stopPct, sig.stopPct * 0.5, sig.stopPct * 2.5);
-        if (ai.tpPct) d.tpPct = clamp(ai.tpPct, d.stopPct * 0.8, d.stopPct * 8);
+        // A rule strategy is traded the way it was backtested and paper-tested: the AI approves and sizes it but does
+        // not move its stop or target. Whale and news trades have no tested plan, so there it may.
+        if (strat?.kind !== 'rule') {
+          if (ai.stopPct) d.stopPct = clamp(ai.stopPct, sig.stopPct * 0.8, sig.stopPct * 2.5);
+          if (ai.tpPct) d.tpPct = clamp(ai.tpPct, d.stopPct * 0.8, d.stopPct * 8);
+        }
         d.note = `conf ${ai.confidence}: ${ai.reason}`;
       } catch (e) { log('ai', `decision call failed (${e.message}) — using the strategy's own parameters`, 'warn'); }
     }
@@ -586,6 +599,7 @@ export class Engine {
     const r = m.riskUsd > 0 ? c.pnl / m.riskUsd : 0;
     this.journal.closeTrade(m.tradeId, { exit: c.px, pnl: c.pnl, r, fee: c.fee, reason: c.reason });
     this.pool.record(m.strategy, r, c.pnl);
+    if (this.cfg.study?.enabled) this.state.snaps[m.tradeId] = { peakR: round(Math.max(m.peakR ?? 0, r), 2), troughR: round(Math.min(m.troughR ?? 0, r), 2), stopPct: m.stopPct, entryType: m.entryType };
     delete this.state.meta[c.coin];
     const pause = this.risk.onClose(this.state, c.coin, c.pnl);
     this.save();
@@ -605,12 +619,70 @@ export class Engine {
     this.equityNow = await this.exchange.equity();
     this.journal.addEquity(this.mode, this.equityNow);
     this.calendarWatch();
+    this.studyDue().catch(e => log('study', e.stack || e.message, 'error'));
     const trip = this.risk.update(this.state, this.equityNow);
     if (trip) {
       log('risk', `CIRCUIT BREAKER: ${trip.reason}${trip.flatten ? ' — closing all positions and halting. Resume from the dashboard.' : ' — no new entries until tomorrow (UTC).'}`, 'error');
       if (trip.flatten) await this.enqueue(() => this.flatten('max_drawdown'), 10);
     }
     this.save();
+  }
+
+  // ------------------------------------------------------------------ trade study
+  /** Write the post-mortem of closed trades that are old enough to show what price did after the exit. */
+  async studyDue() {
+    const c = this.cfg.study;
+    if (!c?.enabled || this.studyBusy || !this.ready) return 0;
+    this.studyBusy = true;
+    let done = 0;
+    try {
+      const due = this.journal.unstudied(this.mode, 30).filter(t => Date.now() - t.closed_at >= c.delayMin * 60e3);
+      for (const t of due.slice(0, 3)) { await this.postmortem(t); done++; }
+      const open = new Set(this.journal.unstudied(this.mode, 200).map(t => String(t.id)));
+      for (const id of Object.keys(this.state.snaps)) if (!open.has(id)) delete this.state.snaps[id];
+    } finally { this.studyBusy = false; }
+    return done;
+  }
+
+  async postmortem(t) {
+    const facts = tradeFacts({ trade: t, snap: this.state.snaps[t.id], market: this.market, news: this.news, calendar: this.calendar, afterMin: this.cfg.study.delayMin });
+    const reading = diagnose(facts);
+    let pm = { ...reading, lesson: null, avoid: null, improve: null }, by = 'rules';
+    if (this.cfg.study.useAI && this.brain.enabled) {
+      try { pm = await this.brain.postmortem(facts, reading); by = 'ai'; }
+      catch (e) { log('study', `post-mortem by the AI failed (${e.message}) — keeping the rule-based reading`, 'warn'); }
+    }
+    this.journal.savePostmortem(t.id, this.mode, {
+      coin: t.coin, side: t.side, strategy: t.strategy, r: round(t.r, 2), pnl: round(t.pnl, 2), exitReason: t.exit_reason, openedAt: t.opened_at, closedAt: t.closed_at, by, ...pm,
+      facts: pick(facts, ['best_R_during', 'worst_R_during', 'after_exit', 'at_entry', 'btc_during', 'stop_pct', 'target_R', 'held_min', 'scheduled_releases_during']),
+    });
+    log('study', `${t.coin} ${t.side} ${t.r >= 0 ? '+' : ''}${round(t.r, 2)}R (${t.strategy}) — ${CAUSES[pm.cause] || pm.cause}: ${pm.what}`);
+  }
+
+  /** Turn the post-mortems into lessons, conditions to avoid and ideas for the researcher. */
+  async studyNow(force = false) {
+    const c = this.cfg.study;
+    if (!c?.enabled || !this.brain.enabled || this.studying) return false;
+    const posts = this.journal.postmortems(this.mode, 40);
+    if (posts.length < (force ? Math.min(3, c.minTrades) : c.minTrades) || (!force && posts[0].tradeId === this.pool.lastReflectedTrade)) return false;
+    this.studying = true;
+    try {
+      const t = tally(posts), bd = this.journal.breakdown(this.mode);
+      const out = await this.brain.study({
+        post_mortems: posts.map(p => ({ coin: p.coin, side: p.side, strategy: p.strategy, result_R: p.r, exit: p.exitReason, opened_utc: new Date(p.openedAt).toISOString().slice(0, 16), cause: p.cause, decision: p.quality, what_happened: p.what, lesson: p.lesson || undefined, avoid: p.avoid || undefined, improve: p.improve || undefined, ...pick(p.facts, ['best_R_during', 'worst_R_during', 'stop_pct', 'held_min']) })),
+        totals: pick(t, ['n', 'wins', 'losses', 'sumR', 'sound', 'flawed', 'soundLosses']), why_by_cause: t.causes, why_by_strategy: t.strategies, patterns_from_counting: findings(posts),
+        results: { by_strategy: this.journal.stats(this.mode).byStrategy, by_coin: bd.coin, by_side: bd.side, by_exit: bd.exit, by_hour_utc: bd.hour },
+        vetoed_trades_on_paper: (v => (v.n ? { trades: v.n, avgR: v.avgR } : undefined))(this.shadow.stat('veto', 'all')),
+      });
+      this.pool.lessons = out.lessons;
+      this.pool.study = { at: Date.now(), trades: posts.length, summary: out.summary, avoid: out.avoid, ideas: out.ideas };
+      this.pool.lastReflectedTrade = posts[0].tradeId;
+      this.pool.save();
+      this.journal.event('study', this.pool.study);
+      log('study', `reviewed ${posts.length} trades: ${out.lessons.length} lessons, ${out.avoid.length} things to avoid, ${out.ideas.length} ideas for the researcher — ${out.summary}`);
+      return true;
+    } catch (e) { log('study', `review failed: ${e.message}`, 'warn'); return false; }
+    finally { this.studying = false; }
   }
 
   /** Say so in the log when a release window opens or closes. */
@@ -659,8 +731,10 @@ export class Engine {
       this.market.universe = fresh.filter(c => ['5m', '15m', '1h'].every(tf => this.market.has(c, tf)));
       this.market.saveAllCaches();
       this.pool.lastEvolvedAt = Date.now();
-      await evolve({ pool: this.pool, market: this.market, brain: this.brain, cfg: this.cfg, journal: this.journal, shadow: this.shadow });
-      await reflect({ pool: this.pool, brain: this.brain, journal: this.journal, mode: this.mode });
+      // The study first, so this round's researcher already sees its ideas.
+      await this.studyNow();
+      const lost = tally(this.journal.postmortems(this.mode, 60)).strategies.filter(x => x.losses).map(x => ({ strategy: x.strategy, losses: x.losses, causes: x.lossCauses }));
+      await evolve({ pool: this.pool, market: this.market, brain: this.brain, cfg: this.cfg, journal: this.journal, shadow: this.shadow, lossCauses: lost.length ? lost : null });
     } finally { this.evolving = false; }
   }
 
@@ -668,10 +742,13 @@ export class Engine {
   rerank() {
     if (this.evolving || !this.ready) return;
     this.labJudge();
+    const fired = fireLosers(this.pool, this.cfg);
+    if (fired.length) log('evolve', `fired for losing real money: ${fired.join(', ')}`, 'warn');
     const m = rank({ pool: this.pool, cfg: this.cfg, shadow: this.shadow });
-    if (!m.promoted.length && !m.benched.length) return;
+    if (!m.promoted.length && !m.benched.length && !fired.length) return;
     this.pool.save();
-    this.journal.event('rerank', m);
+    this.journal.event('rerank', { ...m, fired });
+    if (!m.promoted.length && !m.benched.length) return;
     const why = id => { const f = forwardState(this.shadow, this.cfg, id); return f.state === 'off' ? id : `${id} (${f.avgR >= 0 ? '+' : ''}${f.avgR}R avg over ${f.n} paper trades)`; };
     log('evolve', `forward test:${m.promoted.length ? ` promoted ${m.promoted.map(why).join(', ')}` : ''}${m.benched.length ? ` benched ${m.benched.map(why).join(', ')}` : ''}`);
   }
@@ -755,6 +832,10 @@ export class Engine {
       shadow: { ...this.shadow.view(), veto: this.shadow.stat('veto', 'all') },
       lab: this.lab.view(this.shadow),
       calendar: this.calendar.view(),
+      study: (posts => ({
+        enabled: !!cfg.study?.enabled, useAI: !!cfg.study?.useAI && this.llm.hasKey, delayMin: cfg.study?.delayMin ?? 30, minTrades: cfg.study?.minTrades ?? 5, busy: !!this.studying,
+        waiting: this.journal.unstudied(this.mode, 200).length, posts: posts.slice(0, 60), tally: tally(posts), findings: findings(posts), conclusions: this.pool.study || null, causes: CAUSES, remedies: REMEDY,
+      }))(this.journal.postmortems(this.mode, 120)),
       backup: backupStatus(),
       stats: this.journal.stats(this.mode),
       trades: this.journal.closedTrades(this.mode, 80),
@@ -825,6 +906,7 @@ export class Engine {
         id: t.id, coin: t.coin, side: t.side, strategy: t.strategy, leverage: t.leverage, entry: t.entry, stop: t.stop, tp: t.tp, exit: t.exit ?? null, openedAt: t.opened_at, closedAt: t.closed_at ?? null,
         pnl: t.pnl ?? null, r: t.r ?? null, fee: t.fee ?? null, exitReason: t.exit_reason ?? null, reason: t.reason, ai: t.ai, stopNow: m?.stop ?? null, tpNow: m?.tp ?? null, price: this.market.price(t.coin),
       },
+      post: t.closed_at ? this.journal.postmortem(t.id) : null,
     };
   }
 
@@ -836,13 +918,13 @@ export class Engine {
       exportedAt: new Date().toISOString(), mode: this.mode, equity: round(this.equityNow, 2),
       trades: this.journal.trades(this.mode, 100000), equityCurve: (step > 1 ? eq.filter((_, i) => i % step === 0) : eq).map(r => [r.ts, round(r.equity, 2)]),
       strategies: { generation: this.pool.generation, lessons: this.pool.lessons, items: this.pool.items, history: this.pool.history },
-      paperTests: { stats: this.shadow.stats, closed: this.shadow.closed }, lab: { stats: this.lab.stats, candidates: this.lab.candidates, graduates: this.lab.graduates, dropped: this.lab.dropped }, followedAccounts: this.wallets.wallets, state: this.state, settingsOverrides: readJson('settings.json', {}),
+      paperTests: { stats: this.shadow.stats, closed: this.shadow.closed }, lab: { stats: this.lab.stats, candidates: this.lab.candidates, graduates: this.lab.graduates, dropped: this.lab.dropped }, postMortems: this.journal.postmortems(this.mode, 100000), study: this.pool.study, followedAccounts: this.wallets.wallets, state: this.state, settingsOverrides: readJson('settings.json', {}),
     };
   }
 
   /** A setting was changed on the dashboard. The config object is shared, so most things just pick it up. */
   onSettings(changed) {
-    if (changed.some(k => k.startsWith('evolution.') || k.startsWith('lab.'))) this.rerank();
+    if (changed.some(k => k.startsWith('evolution.') || k.startsWith('lab.') || k === 'risk.provenOnly')) this.rerank();
     this.breakdownCache = null;
   }
 
@@ -855,6 +937,7 @@ export class Engine {
     else if (cmd === 'backup') { runBackup(this.journal, { ...this.cfg.backup, force: true }); }
     else if (cmd === 'close') { if (!this.state.meta[arg]) return false; log('engine', `closing ${arg} (dashboard)`, 'warn'); await this.enqueue(() => this.closePosition(arg, 'manual'), 10); }
     else if (cmd === 'labround') { if (!this.cfg.lab?.enabled || this.lab.running) return false; this.lab.lastRoundAt = 0; this.labRound().catch(e => log('lab', e.stack || e.message, 'error')); }
+    else if (cmd === 'study') { if (!this.cfg.study?.enabled) return false; this.studyDue().then(() => this.studyNow(true)).catch(e => log('study', e.stack || e.message, 'error')); }
     else if (cmd === 'evolve') { this.evolveNow().catch(e => log('evolve', e.message, 'error')); }
     else return false;
     this.save();

@@ -19,7 +19,24 @@ export function forwardState(shadow, cfg, id) {
   const fw = cfg.evolution.forward;
   if (!fw?.enabled || !shadow) return { state: 'off', n: 0, avgR: 0, sumR: 0, need: 0 };
   const st = shadow.stat('strategy', id);
-  return { n: st.n, total: st.total, wins: st.wins, avgR: st.avgR, sumR: st.sumR, missed: st.missed, recent: st.recent, need: fw.minTrades, state: st.n < fw.minTrades ? 'testing' : st.avgR >= fw.minAvgR ? 'proven' : 'failed' };
+  // t-score of the rolling record: a positive average that is still within the noise stays "testing", not "proven".
+  const n = st.recent.length, mean = n ? st.recent.reduce((a, b) => a + b, 0) / n : 0;
+  const sd = n > 1 ? Math.sqrt(st.recent.reduce((a, r) => a + (r - mean) ** 2, 0) / (n - 1)) : 0;
+  const t = sd > 0 ? round((mean * Math.sqrt(n)) / sd, 2) : 0;
+  const state = st.n < fw.minTrades ? 'testing' : st.avgR < fw.minAvgR ? 'failed' : t >= (fw.minT ?? 0) ? 'proven' : 'testing';
+  return { n: st.n, total: st.total, wins: st.wins, avgR: st.avgR, sumR: st.sumR, t, missed: st.missed, recent: st.recent, need: fw.minTrades, state };
+}
+
+/** Near-copies of one idea: same timeframe and the same trigger (the first entry condition, ignoring its threshold). */
+export const family = s => (s.timeframe && (s.long?.[0] || s.short?.[0]) ? `${s.timeframe}:${(s.long?.[0] || s.short[0]).slice(0, 2).join(' ')}` : s.id);
+
+/** Fire rule strategies whose real results are clearly bad. Returns the ids fired. */
+export function fireLosers(pool, cfg) {
+  const e = cfg.evolution, out = [];
+  for (const s of pool.rules('active')) {
+    if (s.live.trades >= e.retireMinTrades && s.live.sumR <= e.retireSumR) { pool.retire(s.id, `live result ${s.live.sumR}R over ${s.live.trades} trades`); out.push(s.id); }
+  }
+  return out;
 }
 
 /**
@@ -33,6 +50,11 @@ export function forwardState(shadow, cfg, id) {
 export function rank({ pool, cfg, shadow }) {
   const e = cfg.evolution, fwOn = !!(e.forward?.enabled && shadow);
   const fwd = s => forwardState(shadow, cfg, s.id);
+  // With provenOnly nothing untested is given a slot just to keep the bot busy.
+  const minActive = fwOn && cfg.risk?.provenOnly ? 0 : e.minActive;
+  // One live slot per family: three mutants of one breakout are one bet taken three times.
+  const taken = new Set();
+  const diverse = (list, max) => { const out = []; for (const s of list) { if (out.length >= max) break; const f = family(s); if (e.oneFamily !== false && taken.has(f)) continue; taken.add(f); out.push(s); } return out; };
   const before = new Set(pool.rules('active').map(s => s.id));
   const contenders = pool.rules().filter(s => s.status !== 'retired' && s.backtest);
   const btOk = s => passesBacktest(s.backtest, e) || (s.live.trades >= 5 && s.live.sumR > 0);
@@ -40,18 +62,18 @@ export function rank({ pool, cfg, shadow }) {
   let chosen;
   if (fwOn) {
     const score = s => { const f = fwd(s); return f.avgR * Math.sqrt(f.n); };
-    chosen = contenders.filter(s => btOk(s) && fwd(s).state === 'proven').sort((a, b) => score(b) - score(a)).slice(0, e.maxActive);
-    if (chosen.length < e.minActive) {
+    chosen = diverse(contenders.filter(s => btOk(s) && fwd(s).state === 'proven').sort((a, b) => score(b) - score(a)), e.maxActive);
+    if (chosen.length < minActive) {
       const untested = contenders.filter(s => !chosen.includes(s) && btOk(s) && fwd(s).state === 'testing').sort(byRobust);
-      chosen = chosen.concat(untested.slice(0, e.minActive - chosen.length));
+      chosen = chosen.concat(diverse(untested, minActive - chosen.length));
     }
-    if (chosen.length < e.minActive) {
+    if (chosen.length < minActive) {
       // Still short: the least-bad backtests that have not failed on paper keep the bot trading (at reduced size).
       const filler = contenders.filter(s => !chosen.includes(s) && fwd(s).state !== 'failed' && s.backtest.all.avgR > 0 && s.backtest.all.n >= 10).sort((a, b) => b.backtest.all.score - a.backtest.all.score);
-      chosen = chosen.concat(filler.slice(0, e.minActive - chosen.length));
+      chosen = chosen.concat(diverse(filler, minActive - chosen.length));
     }
   } else {
-    chosen = contenders.filter(btOk).sort(byRobust).slice(0, e.maxActive);
+    chosen = diverse(contenders.filter(btOk).sort(byRobust), e.maxActive);
     if (chosen.length < e.minActive) {
       // Nothing fully qualifies: keep the least-bad profitable ones trading rather than going dark.
       const filler = contenders.filter(s => !chosen.includes(s) && s.backtest.all.avgR > 0 && s.backtest.all.n >= 10).sort((a, b) => b.backtest.all.score - a.backtest.all.score);
@@ -100,16 +122,14 @@ function mutate(g) {
  *   3. get new candidate genomes (AI research model, or random mutation without a key)
  *   4. backtest candidates; the best performers on both data halves take the active slots
  */
-export async function evolve({ pool, market, brain, cfg, journal, shadow = null }) {
+export async function evolve({ pool, market, brain, cfg, journal, shadow = null, lossCauses = null }) {
   const e = cfg.evolution;
   const series = evaluateAll(pool, market, cfg);
   pool.generation++;
   const report = { generation: pool.generation, source: 'mutation', proposed: 0, invalid: 0, promoted: [], benched: [], retired: [], rejected: [], notes: '' };
 
   // 2. live performance is the final judge
-  for (const s of pool.rules('active')) {
-    if (s.live.trades >= e.retireMinTrades && s.live.sumR <= e.retireSumR) { pool.retire(s.id, `live result ${s.live.sumR}R over ${s.live.trades} trades`); report.retired.push(s.id); }
-  }
+  report.retired.push(...fireLosers(pool, cfg));
 
   // 3. candidates
   const alive = pool.rules().filter(s => s.status !== 'retired');
@@ -128,6 +148,8 @@ export async function evolve({ pool, market, brain, cfg, journal, shadow = null 
         market_regime: market.regime(),
         scoreboard: alive.map(s => ({ genome: { name: s.name, timeframe: s.timeframe, long: s.long, short: s.short, stopAtr: s.stopAtr, tpAtr: s.tpAtr, maxHoldBars: s.maxHoldBars }, status: s.status, backtest: brief(s.backtest), forward_test: (f => (f.state === 'off' ? undefined : { paper_trades: f.n, avgR: f.avgR, verdict: f.state }))(forwardState(shadow, cfg, s.id)), live: { trades: s.live.trades, sumR: s.live.sumR } })),
         rejected_recently: lastRejected,
+        analyst_ideas: pool.study?.ideas?.length ? pool.study.ideas : undefined,
+        why_live_trades_lost: lossCauses || undefined,
       });
       raw = res.genomes; report.notes = res.notes; report.source = cfg.ai.evolutionModel;
     } catch (err) { log('evolve', `AI proposal failed (${err.message}); using random mutation this round`, 'warn'); }
@@ -164,17 +186,4 @@ export async function evolve({ pool, market, brain, cfg, journal, shadow = null 
   log('evolve', `gen ${report.generation} via ${report.source}: ${report.proposed} proposed, ${report.promoted.length} promoted [${report.promoted.join(', ')}], ${report.benched.length} benched, ${report.retired.length} retired → ${report.active.length} active rule strategies${report.active.some(a => a.unproven) ? ` (${report.active.filter(a => a.unproven).length} still unproven on paper, traded smaller)` : ''}`);
   if (!report.active.length) log('evolve', 'no rule strategy currently passes the backtest — only event strategies (news, whale copy) will trade until one does', 'warn');
   return report;
-}
-
-/** Turn recent closed trades into lessons for the decision model. */
-export async function reflect({ pool, brain, journal, mode }) {
-  if (!brain.enabled) return;
-  const trades = journal.closedTrades(mode, 30);
-  if (trades.length < 5 || trades[0].id === pool.lastReflectedTrade) return;
-  try {
-    pool.lessons = await brain.reflect(trades.map(t => ({ coin: t.coin, side: t.side, strategy: t.strategy, leverage: t.leverage, result_R: round(t.r, 2), pnl_usd: round(t.pnl, 2), exit: t.exit_reason, held_min: Math.round((t.closed_at - t.opened_at) / 60e3), entry_reason: t.reason, ai_note: t.ai })));
-    pool.lastReflectedTrade = trades[0].id;
-    pool.save();
-    log('ai', `lessons updated (${pool.lessons.length})`);
-  } catch (err) { log('ai', `reflection failed: ${err.message}`, 'warn'); }
 }

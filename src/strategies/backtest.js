@@ -14,10 +14,13 @@ import { legCosts } from '../costs.js';
  * Exits: the stop is checked before the target inside a bar (pessimistic). A target is a resting order (maker fee);
  * stops and time exits cross the spread (taker fee + slippage).
  *
+ * manage: { breakevenAtR, trailStartR, trailDistR } — the same stop management the live bot applies (stop to entry once
+ * the trade is ahead, then trailing). A bar's best price moves the stop for the bars after it, never inside the same bar.
+ *
  * series: Map coin -> feature arrays for the genome's timeframe.
  * costs:  { entry, tp, stop } in % of notional (see costs.js); `costPct` is still accepted as one round-trip figure.
  */
-export function simulate(g, series, { costs, costPct, limit = false, minStopPct, maxStopPct }) {
+export function simulate(g, series, { costs, costPct, limit = false, minStopPct, maxStopPct, manage = null }) {
   const c = costs ?? { entry: (costPct ?? 0) / 2, tp: (costPct ?? 0) / 2, stop: (costPct ?? 0) / 2 };
   const trades = [];
   let signals = 0;
@@ -38,18 +41,27 @@ export function simulate(g, series, { costs, costPct, limit = false, minStopPct,
       const stopPct = clamp(g.stopAtr * atrp, minStopPct, maxStopPct);
       const tpPct = stopPct * (g.tpAtr / g.stopAtr);
       const stopPx = entry * (1 - (dir * stopPct) / 100), tpPx = entry * (1 + (dir * tpPct) / 100);
-      let exit = null, how = 'stop', j = e;
+      let exit = null, how = 'stop', j = e, stop = stopPx;
+      const riskDist = entry * (stopPct / 100);
       for (; j < f.n; j++) {
-        const hitStop = dir > 0 ? f.low[j] <= stopPx : f.high[j] >= stopPx;
+        const hitStop = dir > 0 ? f.low[j] <= stop : f.high[j] >= stop;
         // On the bar a limit order fills we cannot know whether the high came before the fill, so only its close counts.
         const hitTp = limit && j === e ? (dir > 0 ? f.close[j] >= tpPx : f.close[j] <= tpPx) : (dir > 0 ? f.high[j] >= tpPx : f.low[j] <= tpPx);
-        if (hitStop) { exit = stopPx; break; }
+        if (hitStop) { exit = stop; break; }
         if (hitTp) { exit = tpPx; how = 'tp'; break; }
         if (j - i >= g.maxHoldBars) { exit = f.close[j]; break; }
+        if (manage) {
+          // On the bar a limit order fills, the extreme may have come before the fill: only its close counts.
+          const fav = limit && j === e ? f.close[j] : dir > 0 ? f.high[j] : f.low[j], R = (dir * (fav - entry)) / riskDist;
+          let want = stop;
+          if (R >= manage.breakevenAtR) { const be = entry * (1 + dir * 0.0012); if (dir * (be - want) > 0) want = be; }
+          if (R >= manage.trailStartR) { const tr = fav - dir * manage.trailDistR * riskDist; if (dir * (tr - want) > 0) want = tr; }
+          stop = want;
+        }
       }
       if (exit === null) break; // still open at the end of data
       const retPct = dir * (exit / entry - 1) * 100 - c.entry - (how === 'tp' ? c.tp : c.stop);
-      trades.push({ coin, t: f.t[e], tExit: f.t[j], r: retPct / stopPct });
+      trades.push({ coin, t: f.t[e], tExit: f.t[j], r: retPct / stopPct, stopPct, how });
       i = j + 1;
     }
   }
@@ -79,7 +91,7 @@ export function metrics(trades) {
  */
 export function backtest(g, series, cfg) {
   const limit = cfg.entry?.mode === 'limit';
-  const trades = simulate(g, series, { costs: legCosts(cfg), limit, minStopPct: cfg.risk.minStopPct, maxStopPct: cfg.risk.maxStopPct });
+  const trades = simulate(g, series, { costs: legCosts(cfg), limit, minStopPct: cfg.risk.minStopPct, maxStopPct: cfg.risk.maxStopPct, manage: manageOf(cfg) });
   let t0 = Infinity, t1 = -Infinity;
   for (const f of series.values()) { if (f.n) { t0 = Math.min(t0, f.t[Math.min(WARMUP, f.n - 1)]); t1 = Math.max(t1, f.t[f.n - 1]); } }
   const split = t0 + (t1 - t0) * 0.6;
@@ -88,6 +100,9 @@ export function backtest(g, series, cfg) {
     all: metrics(trades), is: metrics(trades.filter(t => t.t < split)), oos: metrics(trades.filter(t => t.t >= split)),
   };
 }
+
+/** The live stop-management settings, or null when both are switched off (set far out of reach). */
+export const manageOf = cfg => (cfg.risk.breakevenAtR < 50 || cfg.risk.trailStartR < 50 ? { breakevenAtR: cfg.risk.breakevenAtR, trailStartR: cfg.risk.trailStartR, trailDistR: cfg.risk.trailDistR } : null);
 
 /** Feature series for every universe coin on one timeframe. */
 export function buildSeries(market, tf) {

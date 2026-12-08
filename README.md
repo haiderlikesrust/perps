@@ -34,6 +34,7 @@ The web UI shows everything the bot is doing, live:
 
 - **Overview** — equity, today's result, open positions, a "right now" panel (next scan, feeds, AI, order queue) and a live activity feed.
 - **Positions** — each position with its stop, entry, price and target on one bar, entry orders still waiting to fill, why each was opened, close / cancel buttons, and every closed trade. Click a trade to see it on a candle chart with its entry, stop, target and exit. Results are also broken down by hour of day, market, strategy and how the trade ended.
+- **Review** — why trades were won or lost: every closed trade with its cause, whether the decision was sound or a mistake, the most common ways the bot loses, and what the AI concluded (what to avoid, what to add).
 - **Strategies** — the pool with backtest, paper-test and live results; click a row to read its rules. The paper trades behind those records, evolution rounds and the AI's lessons.
 - **Lab** — the strategy factory: how many strategies were built, how many survived the backtest, every candidate now trading on paper with its record and how close it is to graduating, and what graduated or was dropped.
 - **AI** — spend against the daily cap, every model call with its answer, each approve / veto decision, and what the vetoed trades would have made.
@@ -66,18 +67,40 @@ evolve by random mutation instead of AI research.
 | **Rule strategies** | Small declarative "genomes" (indicator conditions + ATR stop/target) evaluated on every bar close. |
 | **Limit entries** | Rule and whale trades go in as post-only limit orders at the best bid / ask: a third of the fee and no slippage. An order that the market does not come back to is cancelled and the trade is skipped. News trades still use market orders, because there seconds matter more than the fee. Take-profits rest on the book as limit orders too; only stops cross the spread. |
 | **Evolution** | Every few hours the research model studies the scoreboard and proposes new genomes. Each is backtested with the same entry rule and fees as live trading, on an in-sample and an out-of-sample period; only ones profitable on **both** move on. |
-| **Forward test** | A backtest pass is not enough. Every strategy — live or benched — also trades on paper against live prices ("shadow trades", same entries, stops and fees). A strategy gets real money only once that paper record is profitable too, and loses it as soon as it is not. Until enough strategies have a record, the best backtested ones fill in at reduced size. |
+| **Forward test** | A backtest pass is not enough. Every strategy — live or benched — also trades on paper against live prices ("shadow trades", same entries, stops and fees). A strategy gets real money only once that paper record is clearly profitable (at least 15 trades whose average is 1.5 standard errors above zero), and loses it as soon as it is not. Until one qualifies, nothing unproven trades the account (`risk.provenOnly`). Only one strategy per family (same chart and same first condition) trades at a time, so near-copies cannot stack the same bet. |
 | **Strategy lab** | In the background the bot builds new rule strategies by the thousand: random combinations of entry triggers and filters, plus mutations and crosses of whatever is working. Each one is backtested; the few with a clearly profitable backtest trade on paper against live prices, dozens side by side. A candidate whose paper record is clearly profitable graduates into the strategy pool and starts trading at reduced size; the rest are thrown away. It uses no AI calls, so it costs nothing. See below. |
 | **Whale tracking** | Scans the public leaderboard for consistently profitable, actively trading accounts (filters out market makers) and watches them through a live fill stream, so a move is seen about a second after it happens (a slower full poll runs as a backstop). Large new positions can be copied — and their exits. |
-| **Copy scoring** | Every large move of every followed account is also copied on paper. An account whose copies lose money is no longer copied with real money (it stays watched and can earn its way back), and at the next leaderboard scan it is replaced. |
-| **News** | Tree of Alpha push feed (tweets, exchange announcements, gov, blogs), Binance listing API and RSS. A fast model classifies each fresh headline in about a second; strong ones are traded immediately. |
+| **Copy scoring** | Every large move of every followed account is also copied on paper. An account is copied with real money only after at least 6 paper copies that made money; one whose copies lose is dropped again (it stays watched and can earn its way back), and at the next leaderboard scan it is replaced. |
+| **News** | Tree of Alpha push feed (tweets, exchange announcements, gov, blogs), Binance listing API and RSS. A fast model classifies each fresh headline in about a second. Every tradeable headline is traded on paper; once that record is profitable (8+ trades), strong ones are traded on the account immediately. |
 | **AI trade approval** | Before a rule or whale trade opens, the decision model sees the signal, market state, whale positioning, recent headlines, account exposure and its own past lessons, then approves, resizes or vetoes. |
 | **AI position review** | Every 10 minutes the model looks at open positions and may close or tighten stops. |
-| **Self-reflection** | After each evolution round the AI rewrites a short list of lessons from recent trades, which is fed into every later decision. |
+| **Trade review** | Thirty minutes after a trade closes the bot works out why it won or lost, and the AI turns those reviews into lessons, things to avoid and ideas for new strategies. See below. |
 | **Risk manager** | Hard limits the AI cannot override — see below. |
 
 AI-written strategies are **data, not code**: they can only compare indicators from a fixed list, so a bad or malicious
 model reply can't execute anything. Headlines are treated as untrusted text and every model reply is validated and clamped.
+
+## Why trades win or lose (config.js → `study`)
+
+Half an hour after a trade closes, the bot collects what can be measured about it: the plan (stop, target), how far
+price went for and against it, what price did after the exit, the 1-hour trend and the move it entered into, what
+Bitcoin did meanwhile, and any headline or scheduled release during it. A few plain rules read those facts into a cause
+— stop too tight, fought the trend, entered too late, gave back open profit, never worked, and so on — and into a
+verdict: a **sound** decision that lost is variance, a **mistake** is something to fix. With an OpenRouter key the
+decision model writes the review instead, with the rule-based reading as a hint.
+
+Before each research round the research model reads the latest 40 reviews and writes three things:
+
+- **Lessons** — given to every later trade decision.
+- **Avoid** — specific conditions that have been losing, given to the model that approves trades.
+- **Ideas** — given to the strategy researcher, together with how each strategy has been losing.
+
+Strategies that lose real money are fired faster than before: a strategy down 3.5R after 6 or more live trades is
+retired at once, without waiting for the next research round.
+
+The Review page shows all of it; **Study now** runs it on demand. Without a key the per-trade reviews and the counts
+still work; only the written conclusions need the AI. Reviews of trades made before this feature existed are rebuilt
+from 5-minute candles and are less exact.
 
 ## The strategy lab (config.js → `lab`)
 
@@ -109,6 +132,8 @@ Every threshold is on the dashboard's Settings page under **Strategy lab**.
 The defaults are aggressive on purpose (up to 25x, 2.5% of equity risked per trade, 4 positions at once) but bounded:
 
 - **Risk-based sizing** — the stop distance sets the position size; leverage only decides how much margin backs it.
+- **No stops closer than 1%** (`minStopPct`). With risk-based sizing a tight stop means a huge position, and fees are charged on the position: a 0.35% stop at 2.5% risk is a position of 7× equity whose fees eat a quarter of the risk on every losing trade; at 1% it is 2.5× and about 8%. Over 550,000 simulated trades of 1,500 random strategies on real Hyperliquid history, trades with stops under 0.5% lost 0.15R each on average, and ones over 2% broke even. Raising the floor from 0.35% to 1% roughly halved the average loss per trade.
+- **Real money only for what is proven** (`provenOnly`) — a strategy, a whale account and the news feed each need a profitable paper record before they trade the account. Turn it off and unproven strategies fill empty slots at reduced size, as before.
 - **Stop always inside liquidation** — leverage is reduced automatically if the stop would sit too near the liquidation price.
 - **Same-direction limits** — coins move together, so four longs are really one big long. At most `maxSameSidePositions` (3) positions point the same way, and net exposure (longs minus shorts) is capped at `maxNetExposureX` (12×) equity. Resting entry orders count.
 - **Break-even and trailing stops**, time stops, per-coin cooldowns.
@@ -210,7 +235,7 @@ config.js            all settings
 .env                 your keys (never commit)
 src/engine.js        orchestration: signals → AI → risk → orders
 src/strategies/      genome DSL, seeds, backtester, strategy pool, strategy lab (lab.js)
-src/ai/              OpenRouter client, prompts, evolver
+src/ai/              OpenRouter client, prompts, evolver, study.js (why each trade won or lost)
 src/news.js          real-time news sources
 src/calendar.js      scheduled economic releases (Forex Factory) and the entry hold around them
 src/wallets.js       leaderboard scan + account tracking
@@ -229,6 +254,9 @@ data/                journal.db (trades), strategies.json (the evolving pool), s
 - News trading competes with firms that react in milliseconds. This bot reacts in ~1–3 seconds — good for stories that take minutes to price in, not for the first tick.
 - Copying whales means entering after them, at a worse price, without knowing their hedges on other venues.
 - Paper fills are optimistic compared with a real order book, especially on small coins. Limit orders are simulated conservatively (they fill only once the market has traded through their price), but queue position on a real book is still unknowable.
+- A random strategy loses a little on every trade after fees (about 0.04R in the simulation above). Moving the stop to entry and trailing it raises the win rate but not the average result — the backtest now simulates both, so it no longer flatters strategies that only looked good without them. The edge has to come from the entries.
+- With "proven only" on, the bot can go days without a real trade while paper records build up. That is the intended behaviour, not a fault.
+- The trade review explains losses after the fact; with a few dozen trades its patterns can still be coincidence. It steers research, it does not prove anything.
 - Limit entries miss trades: the ones that run away without looking back never fill, and those are often the best ones. The backtest and the paper test both account for that, but it is a real cost.
 - The strategy lab tests thousands of ideas, so some of what graduates is luck. The strict bars, the paper test and the reduced starting size limit the damage; they do not remove it.
 - The calendar hold is a blunt rule: it skips some good trades along with the whipsaws, and it only knows scheduled releases. A surprise announcement is still only caught by the news feed.

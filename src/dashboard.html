@@ -123,6 +123,9 @@
   .track .tick { position: absolute; top: 5px; width: 2px; height: 16px; border-radius: 2px; transform: translateX(-1px); } .track .now { position: absolute; top: 6px; width: 14px; height: 14px; border-radius: 50%; transform: translateX(-7px); border: 3px solid var(--inset); background: var(--text); }
   .legend { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; gap: 8px; } .legend b { display: block; color: var(--text-2); font-weight: 500; font-size: 12.5px; } .legend > div:nth-child(2) { text-align: center; } .legend > div:last-child { text-align: right; }
   .facts { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; font-size: 12px; color: var(--muted); } .facts b { color: var(--text-2); font-weight: 500; font-variant-numeric: tabular-nums; }
+  .subh { margin: 16px 0 2px; color: var(--muted); font-size: 11.5px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; } .subh:first-child { margin-top: 0; }
+  .lead { color: var(--text); font-size: 14px; line-height: 1.5; margin: 0 0 4px; overflow-wrap: anywhere; }
+  .pm { margin-top: 12px; padding: 11px 13px; border-radius: 12px; background: var(--inset); border: 1px solid var(--line); font-size: 12.5px; color: var(--text-2); overflow-wrap: anywhere; } .pm .ph { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 5px; color: var(--muted); } .pm p { margin: 4px 0 0; } .pm p b { color: var(--text); font-weight: 500; }
   .why { margin-top: 10px; font-size: 12.5px; color: var(--text-2); overflow-wrap: anywhere; }
 
   /* chart */
@@ -262,6 +265,7 @@ const ui = { view: (location.hash || '#overview').slice(1), range: 24, feed: 'al
 const VIEWS = [
   ['overview', 'Overview', '<path d="M3 13h4v8H3zM10 3h4v18h-4zM17 9h4v12h-4z"/>'],
   ['positions', 'Positions', '<path d="M3 17l5-6 4 4 8-10"/><path d="M15 5h5v5"/>'],
+  ['review', 'Review', '<circle cx="11" cy="11" r="6.5"/><path d="M20.5 20.5l-4.6-4.6M8.4 11.3l1.9 1.9 3.3-3.8"/>'],
   ['risk', 'Risk', '<path d="M12 3l7 3v5.5c0 4.3-2.9 7.6-7 9.5-4.1-1.9-7-5.2-7-9.5V6z"/><path d="M9.2 12.2l2 2 3.6-4"/>'],
   ['strategies', 'Strategies', '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5V14a4 4 0 004 4h5.5M18 15.5V10a4 4 0 00-4-4H8.5"/>'],
   ['lab', 'Lab', '<path d="M9 3h6M10 3v6.2L4.8 18a2 2 0 001.7 3h11a2 2 0 001.7-3L14 9.2V3"/><path d="M7.5 14.5h9"/>'],
@@ -273,9 +277,9 @@ const VIEWS = [
   ['system', 'System', '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>'],
 ];
 const SECTIONS = { overview: 'Trading', strategies: 'Strategies', ai: 'Signals', settings: 'Bot' };
-const KEYS = '1234567890';
+const KEYS = '1234567890-=';
 if (!VIEWS.some(v => v[0] === ui.view)) ui.view = 'overview';
-const GROUPS = { all: null, trades: ['trade'], signals: ['signal', 'scan'], ai: ['ai'], lab: ['lab', 'evolve'], news: ['news'], whales: ['whale', 'wallets'], risk: ['risk', 'calendar'] };
+const GROUPS = { all: null, trades: ['trade'], signals: ['signal', 'scan'], ai: ['ai', 'study'], lab: ['lab', 'evolve'], news: ['news'], whales: ['whale', 'wallets'], risk: ['risk', 'calendar'] };
 
 // ---------------------------------------------------------------- painting (only touches the DOM when the HTML actually changed)
 const painted = new Map();
@@ -301,6 +305,12 @@ const SKELETON = {
     ${card('s6', 'Results by market', slot('bycoin', 'scroll short'), '', 'flush')}
     ${card('s6', 'Results by strategy', slot('bystrat', 'scroll short'), '', 'flush')}
     ${card('s6', 'How trades ended', slot('byexit', 'scroll short'), slot('entryhint', 'hint'), 'flush')}</div>`,
+  review: () => `<div class="grid">${slot('revkpis', 'kpis')}
+    ${card('s6', 'Why trades lost', slot('revlost', 'scroll short'), slot('revlosthint', 'hint'), 'flush')}
+    ${card('s6', 'Why trades won', slot('revwon', 'scroll short'), slot('revwonhint', 'hint'), 'flush')}
+    ${card('s7', 'What the review concluded', slot('revconc', 'scroll tall'), `${slot('revconchint', 'hint')}<span class="grow"></span><button class="btn sm" data-act="study" title="Review the closed trades again now and rewrite the conclusions">Study now</button>`)}
+    ${card('s5', 'By strategy', slot('revstrat', 'scroll tall'), '<span class="hint">biggest loser first</span>', 'flush')}
+    ${card('', 'Trade by trade', slot('revposts', 'scroll tall'), slot('revpostshint', 'hint'), 'flush')}</div>`,
   strategies: () => `<div class="grid">${card('', 'Strategy pool', slot('pool', 'scroll tall'), slot('poolhint', 'hint'), 'flush')}
     ${card('', 'Paper trades', slot('shadow', 'scroll'), slot('shadowhint', 'hint'), 'flush')}
     ${card('s7', 'Evolution rounds', slot('evo', 'scroll'), slot('evohint', 'hint'))}
@@ -458,7 +468,7 @@ const RENDER = {
       ['Today', sg(day, 2, '%'), `${sgUsd(s.equity - s.dayStartEquity)} since 00:00 UTC`],
       ['Closed trades', sgUsd(t.pnl || 0), t.n ? `${t.n} trades · ${((t.wins / t.n) * 100).toFixed(0)}% won · ${sg(t.sum_r || 0, 1, 'R')}` : 'none closed yet'],
       ['Open now', `${s.positions.length}<span class="mut" style="font-size:15px"> / ${s.risk.limits.maxOpenPositions}</span>`, (s.positions.length ? `${sgUsd(upnl)} unrealised · ${usd(s.risk.openNotional, 0)} size` : 'no positions') + (s.pending.length ? ` · ${s.pending.length} order${s.pending.length === 1 ? '' : 's'} waiting` : '')],
-      ['Strategies', `${act}<span class="mut" style="font-size:15px"> active</span>`, `${s.strategies.filter(x => x.forward && x.forward.state === 'proven').length} proven · ${s.lab.candidates.length} in the lab`],
+      ['Strategies', `${act}<span class="mut" style="font-size:15px"> active</span>`, `${s.strategies.filter(x => x.forward && x.forward.state === 'proven').length} proven · ${s.lab.candidates.length} in the lab${!act && s.risk.limits.provenOnly ? ' · waiting for one to prove itself on paper' : ''}`],
     ].map(([l, v, sub]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`).join(''));
 
     put('ranges', `<div class="seg">${[[1, '1H'], [6, '6H'], [24, '24H'], [168, '7D'], [0, 'All']].map(([h, l]) => `<button data-act="range" data-v="${h}" class="${ui.range === h ? 'on' : ''}">${l}</button>`).join('')}</div>`);
@@ -476,6 +486,7 @@ const RENDER = {
       row('AI', !s.ai.enabled ? 'off — no key' : d.aiBusy ? `thinking (${d.aiBusy})` : s.ai.usdToday >= s.ai.budget ? 'budget used up' : 'ready', s.ai.enabled ? `${usd(s.ai.usdToday, 3)} of ${usd(s.ai.budget, 0)} today · ${s.ai.callsToday} calls` : 'rules only', !s.ai.enabled ? 'warn' : d.aiBusy ? 'busy' : s.ai.usdToday >= s.ai.budget ? 'warn' : 'good'),
       row('Position review', !s.ai.enabled ? 'off' : !s.positions.length ? 'nothing to review' : d.nextReviewAt > now() ? `in ${until(d.nextReviewAt)}` : 'due', '', s.ai.enabled && s.positions.length ? 'good' : ''),
       row('Strategy lab', !s.lab.enabled ? 'off' : s.lab.running ? 'building a batch…' : `${s.lab.candidates.length} on paper`, s.lab.enabled ? `${N(s.lab.stats.tested).toLocaleString('en-US')} built · ${s.lab.stats.graduated} graduated${s.lab.nextRoundAt > now() ? ` · next batch in ${until(s.lab.nextRoundAt)}` : ''}` : 'turn it on in Settings', !s.lab.enabled ? '' : s.lab.running ? 'busy' : 'good'),
+      (R => row('Trade review', !R.enabled ? 'off' : R.busy ? 'studying…' : R.waiting ? `${R.waiting} waiting` : 'up to date', R.enabled ? `${R.tally.n} reviewed${R.conclusions ? ` · ${R.conclusions.avoid.length} things to avoid, ${R.conclusions.ideas.length} ideas` : ''}` : '', !R.enabled ? '' : R.busy ? 'busy' : 'good'))(s.study),
       row('Strategy research', d.evolving ? 'running now…' : d.nextEvolveAt > now() ? `in ${until(d.nextEvolveAt)}` : d.nextEvolveAt ? 'due' : 'off', `generation ${s.generation}`, d.evolving ? 'busy' : 'good'),
       (c => row('Economic calendar', !c.enabled ? 'off' : c.window ? (c.window.mode === 'block' ? 'entries on hold' : 'smaller entries') : c.next ? `next in ${calIn(c.next.ts)}` : 'nothing scheduled', !c.enabled ? '' : c.window ? `${esc(c.window.label)} · until ${hm(c.window.until)}` : c.next ? `${esc(c.next.label)} · ${dt(c.next.ts)}` : 'no watched release left this week', !c.enabled ? '' : c.window || c.health.ok === false ? 'warn' : 'good'))(s.calendar),
       row('Orders', d.working || d.queue ? `working · ${d.queue} queued` : s.pending.length ? `${s.pending.length} waiting to fill` : 'idle', isPaused(s) ? 'new entries are paused' : s.entry.mode === 'limit' ? `limit entries · ${s.entry.stats.filled} filled, ${s.entry.stats.missed} missed` : 'market entries', d.working || d.queue ? 'busy' : isPaused(s) ? 'warn' : 'good'),
@@ -509,9 +520,48 @@ const RENDER = {
       <div class="facts"><span>Best hour <b>${(b => `${String(b.k).padStart(2, '0')}:00 (${b.sum_r > 0 ? '+' : ''}${b.sum_r}R)`)([...B.hour].sort((a, b) => b.sum_r - a.sum_r)[0])}</b></span><span>Worst hour <b>${(b => `${String(b.k).padStart(2, '0')}:00 (${b.sum_r > 0 ? '+' : ''}${b.sum_r}R)`)([...B.hour].sort((a, b) => a.sum_r - b.sum_r)[0])}</b></span><span>Hover a bar for details</span></div>` : empty('Results appear after the first closed trade.'));
   },
 
+  review(s) {
+    const R = s.study, t = R.tally, k = R.conclusions, big = v => `${v}<span class="mut" style="font-size:15px"> / ${t.losses}</span>`;
+    const lost = t.causes.filter(c => c.losses).sort((a, b) => b.losses - a.losses || a.lossR - b.lossR), wins = t.causes.filter(c => c.wins).sort((a, b) => b.wins - a.wins), top = lost[0];
+    const mistakes = t.flawed - t.flawedWins, off = !R.enabled;
+    put('revkpis', [
+      ['Trades reviewed', String(t.n), off ? 'trade review is switched off' : t.n ? `${t.wins} won · ${t.losses} lost · ${sg(t.sumR, 1, 'R')}${R.waiting ? ` · ${R.waiting} waiting` : ''}` : R.waiting ? `${R.waiting} waiting · reviewed ${R.delayMin} min after closing` : `each trade is reviewed ${R.delayMin} min after it closes`],
+      ['Losses that were mistakes', t.losses ? big(mistakes) : '—', 'wrong entry, stop or timing · fixable'],
+      ['Losses that were bad luck', t.losses ? big(t.soundLosses) : '—', 'sound decisions that did not work out'],
+      ['Most common way to lose', top ? `<span style="font-size:19px">${esc(top.label)}</span>` : '—', top ? `${top.losses} of ${t.losses} losses · ${sg(top.lossR, 1, 'R')}` : 'no reviewed loss yet'],
+      ['Conclusions', k ? `${ago(k.at)} ago` : '—', k ? `from ${k.trades} trades · ${k.avoid.length} to avoid · ${k.ideas.length} idea${k.ideas.length === 1 ? '' : 's'}` : R.useAI ? `written once ${R.minTrades} trades are reviewed` : 'needs an OpenRouter key'],
+    ].map(([l, v, sub]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`).join(''));
+
+    const none = off ? 'Trade review is switched off (Settings → Trade review).' : `Nothing reviewed yet. Each closed trade is reviewed ${R.delayMin} minutes after it closes, so the review can see what price did next.`;
+    const bar = (v, of, max, tone) => `<div class="cellbar"><span class="num">${v}</span><span class="mut"> of ${of}</span>${meter(v, max, tone)}</div>`;
+    put('revlosthint', t.losses ? `${t.losses} losses · ${sg(lost.reduce((a, c) => a + c.lossR, 0), 1, 'R')}` : '');
+    put('revlost', table(['Reason', 'Losses', '#Total R', 'What to try'], lost.map(c => [`<b>${esc(c.label)}</b>`, bar(c.losses, t.losses, top.losses, 'bad'), sg(c.lossR, 2, 'R'), `<div class="wraps t2" style="min-width:130px">${esc(R.remedies[c.cause] || '—')}</div>`]), t.n ? 'No reviewed trade has lost yet.' : none));
+    const WIN = { worked_as_planned: 'the plan did its job', lucky: 'nearly stopped out first — do not count on these', gave_back: 'closed far below its best point: money left on the table' };
+    put('revwonhint', t.wins ? `${t.wins} wins · ${sg(wins.reduce((a, c) => a + c.winR, 0), 1, 'R')}` : '');
+    put('revwon', table(['Reason', 'Wins', '#Total R', 'What it means'], wins.map(c => [`<b>${esc(c.label)}</b>`, bar(c.wins, t.wins, wins[0].wins, 'good'), sg(c.winR, 2, 'R'), `<div class="wraps t2" style="min-width:130px">${esc(WIN[c.cause] || '—')}</div>`]), t.n ? 'No reviewed trade has won yet.' : none));
+
+    put('revconchint', R.busy ? 'studying now…' : k ? `the AI re-reads the last 40 reviews before every research round` : '');
+    const list = (items, f) => items.map((x, i) => `<div class="item"><div class="meta"><span>${i + 1}</span></div>${f(x)}</div>`).join('');
+    put('revconc', (k ? `<p class="lead">${esc(k.summary || '')}</p>
+        ${k.avoid.length ? `<div class="subh">Avoid — given to the model that approves trades</div>${list(k.avoid, a => `${esc(a.rule)}${a.evidence ? `<div class="more mut">${esc(a.evidence)}</div>` : ''}`)}` : ''}
+        ${k.ideas.length ? `<div class="subh">Ideas to add — given to the strategy researcher</div>${list(k.ideas, x => esc(x))}` : ''}` : '')
+      + (R.findings.length ? `<div class="subh">Patterns from plain counting</div>${list(R.findings, x => esc(x))}` : '')
+      + (s.lessons.length ? `<div class="subh">Lessons</div>${list(s.lessons, x => esc(x))}` : '')
+      || empty(off ? none : !R.useAI ? 'Each trade is still reviewed with built-in rules. Add an OpenRouter key and the AI writes what to avoid and what to add.' : `The conclusions are written once ${R.minTrades} trades have been reviewed (${t.n} so far).`));
+    put('revstrat', table(['Strategy', '#Trades', '#Won', '#Total R', 'Loses mostly by'], t.strategies.map(x => {
+      const lc = Object.entries(x.lossCauses).sort((a, b) => b[1] - a[1])[0];
+      return [`<b>${esc(x.strategy)}</b>`, x.n, won(x), sg(x.sumR, 2, 'R'), lc ? `<div class="wraps" style="min-width:120px">${esc(R.causes[lc[0]] || lc[0])} <span class="mut">· ${lc[1]} of ${x.losses}</span></div>` : '<span class="mut">no losses</span>'];
+    }), none));
+    const Q = { sound: ['sound', 'good'], flawed: ['mistake', 'bad'], unclear: ['unclear', ''] };
+    put('revpostshint', R.posts.length ? `the latest ${R.posts.length} · click a trade to see it on the chart` : '');
+    put('revposts', table(['Closed', 'Market', 'Side', '#Result', 'Strategy', 'Reason', 'Decision', 'What happened', 'Read by'], R.posts.map(p => `<tr class="row" data-act="chart" data-id="${p.tradeId}" title="Show this trade on the price chart"><td>${dt(p.closedAt)}</td><td><b>${esc(p.coin)}</b> <span class="lnk">chart</span></td><td>${side(p.side)}</td><td class="n">${sg(p.r, 2, 'R')}</td><td>${esc(p.strategy)}</td>
+      <td>${chip(esc(R.causes[p.cause] || p.cause), p.r > 0 ? 'good' : '')}</td><td>${chip(...(Q[p.quality] || Q.unclear))}</td>
+      <td><div class="wraps t2">${esc(p.what || '')}${p.lesson ? `<div class="mut">Lesson · ${esc(p.lesson)}</div>` : ''}${p.improve ? `<div class="mut">Try · ${esc(p.improve)}</div>` : ''}</div></td><td>${p.by === 'ai' ? chip('AI', 'acc') : '<span class="mut">rules</span>'}</td></tr>`), none));
+  },
+
   strategies(s) {
     const list = [...s.strategies].sort((a, b) => (a.status === 'active' ? 0 : 1) - (b.status === 'active' ? 0 : 1) || (b.backtest?.robust ?? 9) - (a.backtest?.robust ?? 9));
-    put('poolhint', `${list.filter(x => x.status === 'active').length} trading · ${list.filter(x => x.status !== 'active').length} benched · ${s.evolutionCfg.forward && s.evolutionCfg.forward.enabled ? `real money needs a passing backtest and ${s.evolutionCfg.forward.minTrades} profitable paper trades` : 'paper test off'} · click a row for its rules`);
+    put('poolhint', `${list.filter(x => x.status === 'active').length} trading · ${list.filter(x => x.status !== 'active').length} benched · ${s.evolutionCfg.forward && s.evolutionCfg.forward.enabled ? (s.risk.limits.provenOnly ? `only strategies proven on paper trade real money: a passing backtest and ${s.evolutionCfg.forward.minTrades}+ clearly profitable paper trades` : `real money needs a passing backtest and ${s.evolutionCfg.forward.minTrades} profitable paper trades · unproven ones fill empty slots at reduced size`) : 'paper test off'} · click a row for its rules`);
     put('pool', table(['Strategy', 'Status', 'Chart', '#Backtest trades', '#Avg R', '#First half', '#Second half', '#Paper trades', '#Paper avg R', 'Paper', '#Live trades', '#Live R', '#Live P&L', 'Live', '#Size'], list.map(g => {
       const bt = g.backtest, f = g.forward, open = ui.open.has(g.id);
       const small = g.unproven || g.probation;
@@ -526,12 +576,12 @@ const RENDER = {
         <div class="facts"><span>Stop <b>${r.stopAtr}× ATR</b></span><span>Target <b>${r.tpAtr}× ATR</b></span><span>Max hold <b>${r.maxHoldBars} bars</b></span><span>Leverage <b>${r.leverage}×</b></span>${bt ? `<span>Tested over <b>${bt.days} days</b></span><span>Win rate <b>${bt.win}%</b></span><span>Worst run <b>${bt.maxDdR}R</b></span>${bt.fillPct != null ? `<span>Entry orders filled <b>${bt.fillPct}%</b></span>` : ''}` : ''}${g.parent ? `<span>Derived from <b>${esc(g.parent)}</b></span>` : ''}${g.lab ? `<span>Graduated from the lab <b>${ago(g.lab.graduatedAt)} ago</b> after ${g.lab.paper.n} paper trades at ${g.lab.paper.avgR > 0 ? '+' : ''}${g.lab.paper.avgR}R avg</span>` : ''}</div>
         ${f && f.state !== 'off' ? `<div class="facts"><span>Paper test ${fwdChip(f)}</span><span>Paper trades <b>${f.total}</b> all time</span><span>Last ${f.n}: <b>${f.wins} won</b>, total <b>${f.sumR > 0 ? '+' : ''}${f.sumR}R</b></span><span>Entry orders that never filled <b>${f.missed}</b></span></div>` : ''}` : '<div class="facts"><span>Trades on events, not on candle rules, so it has no backtest.</span></div>'}</td></tr>`;
     }), 'No strategies.'));
-    const sh = s.shadow, KIND = { strategy: 'strategy', wallet: 'whale copy', veto: 'AI veto' }, ref = t => (t.kind === 'wallet' ? `<span class="mono">${addr(t.ref)}</span>` : t.kind === 'veto' ? '<span class="mut">refused by the AI</span>' : esc(t.ref));
+    const sh = s.shadow, KIND = { strategy: 'strategy', wallet: 'whale copy', veto: 'AI veto', news: 'news' }, ref = t => (t.kind === 'wallet' ? `<span class="mono">${addr(t.ref)}</span>` : t.kind === 'veto' ? '<span class="mut">refused by the AI</span>' : t.kind === 'news' ? '<span class="mut">headline trade</span>' : esc(t.ref));
     put('shadowhint', `simulated on live prices, no money · ${sh.open.length} running · the same entries, stops, targets and fees as real trades`);
     put('shadow', table(['When', 'Testing', 'What', 'Market', 'Side', '#Entry', '#Exit', '#Result', 'Ended'], [
       ...sh.open.map(t => [`<span class="mut">${t.state === 'resting' ? 'waiting to fill' : `open ${ago(t.openedAt)}`}</span>`, chip(KIND[t.kind] || esc(t.kind), t.kind === 'strategy' ? 'acc' : ''), ref(t), `<b>${esc(t.coin)}</b>`, side(t.side), px(t.entry), '—', t.state === 'open' ? sg(t.r, 2, 'R') : '—', chip(t.state === 'resting' ? 'order resting' : 'running', 'acc')]),
       ...sh.closed.map(t => [`${ago(t.closedAt)} ago`, chip(KIND[t.kind] || esc(t.kind), t.kind === 'strategy' ? 'acc' : ''), ref(t), `<b>${esc(t.coin)}</b>`, side(t.side), px(t.entry), px(t.exit), sg(t.r, 2, 'R'), chip(exitName(t.reason), exitTone(t.reason))]),
-    ], 'No paper trades yet. Every strategy signal, every large whale move and every trade the AI refuses is traded here first.'));
+    ], 'No paper trades yet. Every strategy signal, every large whale move, every tradeable headline and every trade the AI refuses is traded here first.'));
     put('evohint', s.doing.evolving ? 'running now…' : s.doing.nextEvolveAt > now() ? `next in ${until(s.doing.nextEvolveAt)}` : '');
     put('evo', s.evolution.length ? s.evolution.map(h => `<div class="item"><div class="meta"><span>Generation ${h.generation}</span><span>${ago(h.ts)} ago</span>${chip(h.source !== 'mutation' ? 'AI research' : 'random mutation', h.source !== 'mutation' ? 'acc' : '')}</div>
       <div>${h.promoted.length ? `${chip('went live', 'good')} ${esc(h.promoted.join(', '))} ` : ''}${h.benched.length ? `${chip('benched')} ${esc(h.benched.join(', '))} ` : ''}${h.retired.length ? `${chip('retired', 'bad')} ${esc(h.retired.join(', '))} ` : ''}${!h.promoted.length && !h.benched.length && !h.retired.length ? '<span class="t2">No changes to the pool.</span>' : ''}</div>
@@ -603,7 +653,7 @@ const RENDER = {
       ['Typical answer time', avg ? `${(avg / 1000).toFixed(1)}s` : '—', `over the last ${ok.length} calls`, null],
       ['Trades it refused', s.shadow.veto.n ? sg(s.shadow.veto.avgR, 2, 'R') : '—', s.shadow.veto.n ? `average paper result of the last ${s.shadow.veto.n} vetoed trades · ${s.shadow.veto.avgR < 0 ? 'the vetoes are saving money' : 'the vetoes are costing money'}` : 'vetoed trades are taken on paper to check the AI', null],
     ].map(([l, v, sub, m]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div>${m || ''}</div>`).join(''));
-    const TAG = { news: 'Read headline', decision: 'Approve trade', review: 'Review positions', evolve: 'Invent strategies', reflect: 'Write lessons' };
+    const TAG = { news: 'Read headline', decision: 'Approve trade', review: 'Review positions', evolve: 'Invent strategies', postmortem: 'Review a trade', study: 'Study the reviews' };
     put('calls', a.enabled ? table(['Time', 'Job', 'About', 'Model', '#Took', '#Cost', 'Answer'], a.calls.map(c => [hms(c.ts), chip(esc(TAG[c.tag] || c.tag), c.tag === 'decision' ? 'acc' : ''), `<span class="t2">${esc(c.about || '')}</span>`, model(c.model), c.pending ? '…' : `${(c.ms / 1000).toFixed(1)}s`, c.cost != null ? usd(c.cost, 4) : '—',
       `<div class="wraps mono ${c.ok === false ? 'neg' : 't2'}">${c.pending ? '<i class="state busy"></i>thinking…' : c.ok === false ? esc(c.error) : esc(c.reply || '')}</div>`]), 'No model calls yet. The bot asks a model when a signal fires, a headline arrives, or a review is due.') : empty('The AI is off. Add OPENROUTER_API_KEY to the bot\'s environment to turn on trade approval, news reading and strategy research.'));
     put('models', [row('Headlines', model(a.models.fastModel), 'fast model, reads each fresh headline'), row('Trade approval', model(a.models.decisionModel), `approves when at least ${Math.round(a.settings.minConfidence * 100)}% confident`), row('Research', model(a.models.evolutionModel), 'invents strategies and writes lessons'), row('Asks before trading', a.settings.approveTrades ? 'yes' : 'no', ''), row('Position review', a.settings.reviewMinutes ? `every ${a.settings.reviewMinutes} min` : 'off', '')].join(''));
@@ -694,7 +744,7 @@ const RENDER = {
       g('Losses in a row', `${s.risk.lossStreak} of ${L.lossStreakPause.losses}`, s.risk.lossStreak, L.lossStreakPause.losses),
       s.risk.cooldowns.length ? `<div class="gauge"><div class="gl"><span>Resting after a trade</span></div><div style="margin-top:6px">${s.risk.cooldowns.map(c => chip(`${esc(c.coin)} ${until(c.until)}`)).join(' ')}</div></div>` : '',
     ].join(''));
-    put('limits', [row('Entry orders', s.entry.mode === 'limit' ? 'limit (maker fee)' : 'market', s.entry.mode === 'limit' ? 'news trades still go in at market' : ''), row('Leverage', `up to ${L.maxLeverage}×`), row('Risk per trade', `${L.riskPerTradePct}% of equity`), row('Same direction', `at most ${L.maxSameSidePositions} positions`), row('Net exposure', `at most ${L.maxNetExposureX}× equity`), row('Stop distance', `${L.minStopPct}% – ${L.maxStopPct}%`), row('Stop to entry at', `+${L.breakevenAtR}R`), row('Trailing stop', `from +${L.trailStartR}R, ${L.trailDistR}R behind`), row('Rest per market', `${L.coinCooldownMin} min after closing`), row('Pause after', `${L.lossStreakPause.losses} losses for ${L.lossStreakPause.minutes} min`), row('Stop for the day at', `−${L.dailyLossLimitPct}%`), row('Economic releases', !s.calendar.enabled || s.calendar.mode === 'off' ? 'not held back' : s.calendar.mode === 'block' ? 'no new entries' : `×${s.calendar.sizeMult} size`, !s.calendar.enabled || s.calendar.mode === 'off' ? '' : `${s.calendar.beforeMin} min before to ${s.calendar.afterMin} min after${s.calendar.next ? ` · next: ${esc(s.calendar.next.label)} in ${calIn(s.calendar.next.ts)}` : ''}`), row('Close everything at', `−${L.maxDrawdownPct}% from peak`)].join(''));
+    put('limits', [row('Entry orders', s.entry.mode === 'limit' ? 'limit (maker fee)' : 'market', s.entry.mode === 'limit' ? 'news trades still go in at market' : ''), row('Real money goes to', L.provenOnly ? 'proven only' : 'proven and unproven', L.provenOnly ? 'a strategy, a whale account and the news feed each need a profitable paper record first' : 'unproven strategies trade at reduced size'), row('Leverage', `up to ${L.maxLeverage}×`), row('Risk per trade', `${L.riskPerTradePct}% of equity`), row('Same direction', `at most ${L.maxSameSidePositions} positions`), row('Net exposure', `at most ${L.maxNetExposureX}× equity`), row('Stop distance', `${L.minStopPct}% – ${L.maxStopPct}%`), row('Stop to entry at', `+${L.breakevenAtR}R`), row('Trailing stop', `from +${L.trailStartR}R, ${L.trailDistR}R behind`), row('Rest per market', `${L.coinCooldownMin} min after closing`), row('Pause after', `${L.lossStreakPause.losses} losses for ${L.lossStreakPause.minutes} min`), row('Stop for the day at', `−${L.dailyLossLimitPct}%`), row('Economic releases', !s.calendar.enabled || s.calendar.mode === 'off' ? 'not held back' : s.calendar.mode === 'block' ? 'no new entries' : `×${s.calendar.sizeMult} size`, !s.calendar.enabled || s.calendar.mode === 'off' ? '' : `${s.calendar.beforeMin} min before to ${s.calendar.afterMin} min after${s.calendar.next ? ` · next: ${esc(s.calendar.next.label)} in ${calIn(s.calendar.next.ts)}` : ''}`), row('Close everything at', `−${L.maxDrawdownPct}% from peak`)].join(''));
   },
 };
 
@@ -710,6 +760,13 @@ async function openChart(q) {
     CH = await r.json(); drawChart();
   } catch { $('chead').innerHTML = '<div class="ch"><span class="coin">Chart not available</span><button class="btn sm x" data-act="closechart">Close</button></div>'; $('cchart').innerHTML = empty('The price history for this trade could not be loaded.'); }
 }
+function postHtml(p) {
+  if (!p) return '';
+  const Q = { sound: ['sound decision', 'good'], flawed: ['mistake', 'bad'], unclear: ['unclear', ''] }, f = p.facts || {}, a = f.after_exit;
+  return `<div class="pm"><div class="ph"><span>Review</span>${chip(esc((S && S.study.causes[p.cause]) || p.cause), p.r > 0 ? 'good' : '')}${chip(...(Q[p.quality] || Q.unclear))}<span>${p.by === 'ai' ? 'written by the AI' : 'built-in rules'}</span></div>
+    <div>${esc(p.what || '')}</div>${p.lesson ? `<p><b>Lesson</b> · ${esc(p.lesson)}</p>` : ''}${p.avoid ? `<p><b>Avoid</b> · ${esc(p.avoid)}</p>` : ''}${p.improve ? `<p><b>Try</b> · ${esc(p.improve)}</p>` : ''}
+    <div class="facts">${f.best_R_during != null ? `<span>Best point <b>${f.best_R_during > 0 ? '+' : ''}${f.best_R_during}R</b></span><span>Worst point <b>${f.worst_R_during}R</b></span>` : ''}${f.stop_pct != null ? `<span>Stop <b>${f.stop_pct}%</b> away${f.at_entry && f.at_entry.stop_in_atr_5m ? ` (<b>${f.at_entry.stop_in_atr_5m}×</b> the 5m ATR)` : ''}</span>` : ''}${a ? `<span>${a.minutes} min after the exit: best <b>${a.best_R > 0 ? '+' : ''}${a.best_R}R</b>, worst <b>${a.worst_R}R</b>${a.reached_target ? ' — <b>reached the target</b>' : ''}</span>` : ''}${f.at_entry && f.at_entry.trend_1h_pct != null ? `<span>1-hour trend at entry <b>${f.at_entry.trend_1h_pct > 0 ? '+' : ''}${f.at_entry.trend_1h_pct}%</b></span>` : ''}${f.btc_during ? `<span>Bitcoin meanwhile <b>${f.btc_during.move_pct > 0 ? '+' : ''}${f.btc_during.move_pct}%</b></span>` : ''}</div></div>`;
+}
 function closeChart() { $('cmodal').classList.remove('on'); CH = null; }
 function drawChart() {
   if (!CH) return;
@@ -720,7 +777,7 @@ function drawChart() {
     <div class="facts" style="margin-top:8px"><span>Opened <b>${dt(t.openedAt)}</b></span>${open ? '' : `<span>Closed <b>${dt(t.closedAt)}</b></span><span>Held <b>${ago(now() - (t.closedAt - t.openedAt))}</b></span>`}<span>${esc(CH.tf)} candles</span>${t.fee ? `<span>Fees <b>${usd(t.fee)}</b></span>` : ''}</div>`;
   const lv = (label, v, color) => (v ? `<span class="lv"><i style="background:${color}"></i>${label} <b>${px(v)}</b></span>` : '');
   $('cfoot').innerHTML = `<div class="facts">${lv('Entry', t.entry, 'var(--accent)')}${lv(t.stopNow && Math.abs(t.stopNow - t.stop) > 1e-12 ? 'Stop (moved)' : 'Stop', stop, 'var(--bad)')}${lv('Target', tp, 'var(--good)')}${lv('Exit', t.exit, 'var(--text)')}${open ? lv('Now', t.price, 'var(--text)') : ''}</div>
-    ${t.reason ? `<div class="why">${esc(t.reason)}${t.ai ? `<div class="mut" style="margin-top:3px">AI · ${esc(t.ai)}</div>` : ''}</div>` : ''}`;
+    ${t.reason ? `<div class="why">${esc(t.reason)}${t.ai ? `<div class="mut" style="margin-top:3px">AI · ${esc(t.ai)}</div>` : ''}</div>` : ''}${postHtml(CH.post)}`;
   const box = $('cchart');
   if (cs.length < 2) { box.innerHTML = empty('Not enough price history around this trade.'); return; }
   const W = Math.max(320, box.clientWidth), H = 340, P = { l: 4, r: 74, t: 12, b: 24 };
@@ -837,7 +894,7 @@ async function saveSettings() {
 function render() {
   const s = S;
   const navHtml = VIEWS.map(([id, label, icon]) => {
-    const badge = !s ? '' : id === 'positions' ? s.positions.length || '' : id === 'strategies' ? s.strategies.filter(x => x.status === 'active').length : id === 'whales' ? s.whales.following || '' : id === 'lab' ? s.lab.candidates.length || '' : '';
+    const badge = !s ? '' : id === 'positions' ? s.positions.length || '' : id === 'strategies' ? s.strategies.filter(x => x.status === 'active').length : id === 'whales' ? s.whales.following || '' : id === 'lab' ? s.lab.candidates.length || '' : id === 'review' ? s.study.tally.n || '' : '';
     return `${SECTIONS[id] ? `<div class="ns">${SECTIONS[id]}</div>` : ''}<button data-act="view" data-v="${id}" class="${ui.view === id ? 'on' : ''}" title="${label}${KEYS[VIEWS.findIndex(v => v[0] === id)] ? ` — press ${KEYS[VIEWS.findIndex(v => v[0] === id)]}` : ''}"><svg viewBox="0 0 24 24">${icon}</svg>${label}<span class="badge">${badge}</span></button>`;
   }).join('');
   if (painted.get('#nav') !== navHtml) { $('nav').innerHTML = navHtml; painted.set('#nav', navHtml); }
@@ -902,6 +959,7 @@ const ACT = {
   evolve: () => cmd('evolve', null, 'Research round started — watch the Strategies page.'),
   labround: () => (S && S.lab.running ? toast('A batch is already being built.') : S && !S.lab.enabled ? toast('The strategy lab is switched off (see Settings).') : cmd('labround', null, 'Building a new batch of strategies…')),
   labsort: el => { ui.labSort = el.dataset.v; render(); },
+  study: () => (S && !S.study.enabled ? toast('Trade review is switched off (see Settings).') : S && S.study.busy ? toast('A study is already running.') : cmd('study', null, S && S.ai.enabled ? 'Studying the closed trades — the conclusions update in a minute.' : 'Reviewing closed trades with the built-in rules (no AI key set).')),
   flatten: async () => { if (S && !S.positions.length && !S.pending.length) return toast('There are no open positions or orders.'); if (await ask('Close every position?', 'All open positions are closed at the market price right now, and orders waiting to fill are cancelled.', 'Close all')) cmd('flatten', null, 'Closing all positions…'); },
   close: async el => { const c = el.dataset.coin; if (await ask(`Close ${c}?`, 'The position is closed at the market price right now.', 'Close position')) cmd('close', c, `Closing ${c}…`); },
   cancel: el => cmd('cancel', el.dataset.coin, `${el.dataset.coin} order cancelled.`),

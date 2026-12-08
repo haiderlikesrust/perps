@@ -16,6 +16,7 @@ export class Journal {
       CREATE TABLE IF NOT EXISTS equity (ts INTEGER PRIMARY KEY, mode TEXT, equity REAL);
       CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, type TEXT, data TEXT);
       CREATE INDEX IF NOT EXISTS events_type ON events(type, ts);
+      CREATE TABLE IF NOT EXISTS postmortems (trade_id INTEGER PRIMARY KEY, ts INTEGER, mode TEXT, data TEXT);
     `);
   }
 
@@ -30,6 +31,16 @@ export class Journal {
   }
 
   trade(id) { return this.db.prepare('SELECT * FROM trades WHERE id=?').get(Number(id)) ?? null; }
+
+  // ---- post-mortems: one per closed trade (see ai/study.js)
+  savePostmortem(tradeId, mode, data) { this.db.prepare('INSERT OR REPLACE INTO postmortems (trade_id, ts, mode, data) VALUES (?,?,?,?)').run(Number(tradeId), Date.now(), mode, JSON.stringify(data)); }
+  postmortem(tradeId) { const r = this.db.prepare('SELECT ts, data FROM postmortems WHERE trade_id=?').get(Number(tradeId)); return r ? { tradeId: Number(tradeId), at: r.ts, ...JSON.parse(r.data) } : null; }
+  postmortems(mode, limit = 60) { return this.db.prepare('SELECT trade_id, ts, data FROM postmortems WHERE mode=? ORDER BY trade_id DESC LIMIT ?').all(mode, limit).map(r => ({ tradeId: r.trade_id, at: r.ts, ...JSON.parse(r.data) })); }
+  /** Closed trades that have no post-mortem yet, newest first. */
+  unstudied(mode, limit = 30) {
+    return this.db.prepare(`SELECT t.* FROM trades t LEFT JOIN postmortems p ON p.trade_id = t.id
+      WHERE t.mode=? AND t.closed_at IS NOT NULL AND p.trade_id IS NULL AND t.exit_reason NOT IN ('closed_while_offline', 'orphan') ORDER BY t.closed_at DESC LIMIT ?`).all(mode, limit);
+  }
 
   /** Closed-trade results grouped four ways. Hours are UTC, by the time the trade was opened. */
   breakdown(mode) {

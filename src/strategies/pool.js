@@ -12,6 +12,7 @@ export class StrategyPool {
     this.generation = st?.generation ?? 0;
     this.history = st?.history ?? [];
     this.lessons = st?.lessons ?? [];
+    this.study = st?.study ?? null;   // { at, trades, summary, avoid: [{ rule, evidence }], ideas: [] } from the trade study
     this.lastEvolvedAt = st?.lastEvolvedAt ?? 0;
     this.lastReflectedTrade = st?.lastReflectedTrade ?? 0;
     this.items = st?.items ?? [];
@@ -24,7 +25,7 @@ export class StrategyPool {
     this.save();
   }
 
-  save() { writeJson(FILE, { generation: this.generation, lastEvolvedAt: this.lastEvolvedAt, lastReflectedTrade: this.lastReflectedTrade, lessons: this.lessons, history: this.history.slice(-60), items: this.items }); }
+  save() { writeJson(FILE, { generation: this.generation, lastEvolvedAt: this.lastEvolvedAt, lastReflectedTrade: this.lastReflectedTrade, lessons: this.lessons, study: this.study, history: this.history.slice(-60), items: this.items }); }
 
   get(id) { return this.items.find(s => s.id === id); }
   rules(status) { return this.items.filter(s => s.kind === 'rule' && (!status || s.status === status)); }

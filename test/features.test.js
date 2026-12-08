@@ -117,7 +117,7 @@ test('shadow book: scores a paper trade in R after costs, and counts entries tha
 });
 
 test('risk: same-direction and net-exposure limits', () => {
-  const cfg = clone(baseCfg); cfg.risk.maxSameSidePositions = 2; cfg.risk.maxNetExposureX = 5;
+  const cfg = clone(baseCfg); cfg.risk.maxSameSidePositions = 2; cfg.risk.maxNetExposureX = 5; cfg.risk.minStopPct = 0.35;
   const risk = new Risk(cfg);
   assert.equal(risk.sameSideBlock('long', [{ side: 'long' }, { side: 'short' }]), null);
   assert.match(risk.sameSideBlock('long', [{ side: 'long' }, { side: 'long' }]), /same-direction/);
@@ -180,6 +180,7 @@ test('backtest: a limit entry only trades when the next bar comes back through t
 
 test('forward test: real money needs a profitable paper record; a failed one never trades', () => {
   const cfg = clone(baseCfg);
+  cfg.risk.provenOnly = false;
   Object.assign(cfg.evolution, { maxActive: 3, minActive: 2, minTrades: 25, minOosAvgR: 0.05, forward: { enabled: true, minTrades: 3, minAvgR: 0.03, unprovenSizeMult: 0.6 } });
   const bt = avgR => ({ all: { n: 100, avgR, score: avgR * 10 }, is: { n: 60, avgR }, oos: { n: 40, avgR } });
   const mk = (id, avgR, status = 'benched') => ({ id, kind: 'rule', status, backtest: bt(avgR), live: { trades: 0, sumR: 0 } });
@@ -196,6 +197,47 @@ test('forward test: real money needs a profitable paper record; a failed one nev
   assert.equal(items.find(s => s.id === 'proven').unproven, false);
   assert.equal(items.find(s => s.id === 'untested_good').unproven, true);
   assert.deepEqual(moved.benched.sort(), ['bad_backtest', 'failed']);
+
+  // "Only trade what is proven": nothing untested is given a slot just to keep the bot busy.
+  cfg.risk.provenOnly = true;
+  rank({ pool, cfg, shadow });
+  assert.deepEqual(items.filter(s => s.status === 'active').map(s => s.id), ['proven']);
+
+  // A positive paper average that is still inside the noise is not proof.
+  cfg.evolution.forward.minT = 1.5;
+  recs.noisy = [3, -1, -1, -1, 3, -1, -1, 1]; recs.steady = [0.6, 0.4, -0.3, 0.7, 0.5, 0.6, -0.2, 0.5];
+  cfg.evolution.forward.minTrades = 8;
+  assert.equal(forwardState(shadow, cfg, 'noisy').state, 'testing', 'avg +0.25R but t well under 1.5');
+  assert.equal(forwardState(shadow, cfg, 'steady').state, 'proven');
+
+  // Three mutants of one idea are one bet: only the best of a family gets a live slot.
+  const fam = (id, lhs) => ({ ...mk(id, 0.2), timeframe: '15m', long: [[lhs, '>', 'donch_hi55']], short: [] });
+  const twins = [fam('a', 'close'), fam('b', 'close'), fam('c', 'rsi14')];
+  for (const t of twins) recs[t.id] = recs.steady;
+  recs.a = [0.9, 0.8, -0.2, 0.9, 0.7, 0.8, -0.1, 0.9];
+  const pool2 = { rules: st => twins.filter(s => !st || s.status === st) };
+  rank({ pool: pool2, cfg, shadow });
+  assert.deepEqual(twins.filter(s => s.status === 'active').map(s => s.id), ['a', 'c']);
+  cfg.evolution.oneFamily = false;
+  rank({ pool: pool2, cfg, shadow });
+  assert.equal(twins.filter(s => s.status === 'active').length, 3);
+});
+
+test('backtest: the stop management the live bot applies is simulated too', () => {
+  // 300 flat bars, one jump that is the only signal, then: up 1.7R, and all the way back through the original stop.
+  const bars = []; let px = 100;
+  const add = c => { bars.push({ t: bars.length * 300e3, o: px, h: Math.max(px, c), l: Math.min(px, c), c, v: 100 }); px = c; };
+  for (let i = 0; i < 300; i++) add(100 + (i % 2 ? 0.05 : -0.05));
+  add(100.6); // the signal bar: the only 3-bar return above 0.4%
+  const entryT = bars.length * 300e3;
+  add(100.7); add(102.3); add(101.2); add(100.0); add(99.0); add(98.5); add(98.5);
+  const f = computeFeatures(bars);
+  const g = { long: [['ret3', '>', 0.4]], short: [], stopAtr: 1, tpAtr: 3, maxHoldBars: 50, timeframe: '5m' };
+  const sim = manage => simulate(g, new Map([['X', f]]), { costs: { entry: 0, tp: 0, stop: 0 }, limit: false, minStopPct: 1, maxStopPct: 1, manage }).find(t => t.t === entryT);
+  const raw = sim(null), managed = sim({ breakevenAtR: 1, trailStartR: 1.5, trailDistR: 1 });
+  assert.ok(raw && managed, 'the trade entered at the open after the signal bar');
+  assert.ok(Math.abs(raw.r + 1) < 0.02, `without management it rides back to the full stop: ${raw.r}R`);
+  assert.ok(managed.r > 0.5 && managed.r < 0.8, `with it, the stop trailing one R behind the +1.7R high keeps about +0.7R: ${managed.r}R`);
 });
 
 test('engine: signal → resting limit order → fill → managed position → target; unfilled orders expire; limits hold', async () => {
@@ -471,5 +513,122 @@ test('engine: inside a release window a rule signal is refused, a resting order 
   await eng.handleSignal(sig('X', 'long', { ts: Date.now() + 1, strategy: 'news', fast: false }));
   assert.ok(eng.state.pending.X, 'reduce mode lets the entry through');
   assert.match(eng.state.pending.X.note, /size ×0\.5/);
+  eng.journal.db.close();
+});
+
+// ------------------------------------------------------------------------------------------------ trade study
+const { tradeFacts, diagnose, tally, findings } = await import('../src/ai/study.js');
+
+test('study: the facts of a trade and a rule-based reading of why it won or lost', () => {
+  const cfg = clone(baseCfg);
+  const m = fakeMarket(cfg);
+  const bar = 300e3, T0 = Math.floor((Date.now() - 400 * bar) / bar) * bar; // in the past: only closed candles count
+  // 300 quiet bars, then: entry bar, a dip that stops a long out, and a rally to the target within half an hour.
+  const bars = []; let px = 100;
+  const add = (c, h, l) => { bars.push({ t: T0 + bars.length * bar, o: px, h: h ?? Math.max(px, c), l: l ?? Math.min(px, c), c, v: 100 }); px = c; };
+  for (let i = 0; i < 300; i++) add(100 + (i % 2 ? 0.1 : -0.1));
+  const openedAt = T0 + 300 * bar + 1000;
+  add(100.2); add(99.4, 100.3, 98.9); // stopped on this bar (stop at 99)
+  const closedAt = T0 + 302 * bar - 1000;
+  add(100.5); add(101.6); add(102.4); add(102.2);
+  m.candles.set('X:5m', bars);
+  const trade = { id: 1, coin: 'X', side: 'long', strategy: 's1', leverage: 10, entry: 100, stop: 99, tp: 102, risk_usd: 25, r: -1.05, pnl: -26.2, fee: 1.2, exit_reason: 'stop', opened_at: openedAt, closed_at: closedAt, reason: 'breakout', ai: '' };
+  const f = tradeFacts({ trade, snap: { peakR: 0.3, troughR: -1.05, stopPct: 1, entryType: 'limit' }, market: m, afterMin: 30 });
+  assert.equal(f.target_R, 2);
+  assert.equal(f.best_R_during, 0.3);
+  assert.equal(f.after_exit.reached_target, true);
+  assert.ok(f.after_exit.best_R >= 2.3, `price ran to +2.4R after we were out: ${f.after_exit.best_R}`);
+  assert.ok(f.at_entry.stop_in_atr_5m > 0);
+  const d = diagnose(f);
+  assert.equal(d.cause, 'stop_too_tight');
+  assert.equal(d.quality, 'flawed');
+  assert.match(d.what, /went on to the target/);
+
+  // The same loss with nothing after it, against the hourly trend.
+  assert.equal(diagnose({ ...f, after_exit: undefined, at_entry: { trend_1h_pct: -1.2, trend_agreed_with_trade: false } }).cause, 'against_trend');
+  assert.equal(diagnose({ result_R: -1, best_R_during: 1.4, worst_R_during: -1, exit: 'stop' }).cause, 'gave_back');
+  assert.equal(diagnose({ result_R: -1, best_R_during: 0.1, exit: 'stop', scheduled_releases_during: ['USD CPI y/y'] }).cause, 'news_or_event');
+  assert.equal(diagnose({ result_R: -1, best_R_during: 0.1, exit: 'stop', btc_during: { in_trade_direction_pct: -1.1 } }).cause, 'market_move');
+  assert.equal(diagnose({ result_R: -1, best_R_during: 0.1, exit: 'stop' }).cause, 'bad_signal');
+  assert.equal(diagnose({ result_R: 2, best_R_during: 2, worst_R_during: -0.2, exit: 'take_profit' }).cause, 'worked_as_planned');
+  assert.equal(diagnose({ result_R: 0.4, best_R_during: 0.5, worst_R_during: -0.9, exit: 'time_stop' }).cause, 'lucky');
+
+  const posts = [
+    ...[1, 2, 3, 4].map(() => ({ strategy: 's1', r: -1, cause: 'stop_too_tight', quality: 'flawed' })),
+    { strategy: 's1', r: 2, cause: 'worked_as_planned', quality: 'sound' }, { strategy: 's2', r: -1, cause: 'market_move', quality: 'sound' },
+  ];
+  const t = tally(posts);
+  assert.deepEqual([t.n, t.wins, t.losses, t.sumR, t.soundLosses], [6, 1, 5, -3, 1]);
+  assert.equal(t.causes[0].cause, 'stop_too_tight');
+  assert.equal(t.strategies[0].strategy, 's1');
+  const found = findings(posts);
+  assert.match(found[0], /s1: 4 of its 4 losses were “stop too tight” — try a wider stop/);
+  assert.match(found[1], /most common way to lose is “stop too tight”: 4 of 5/);
+});
+
+test('engine: a closed trade gets a post-mortem; whales and news must be proven on paper first', async () => {
+  const { Engine } = await import('../src/engine.js');
+  const cfg = clone(baseCfg);
+  Object.assign(cfg.entry, { mode: 'market' });
+  Object.assign(cfg.risk, { coinCooldownMin: 0, provenOnly: true });
+  Object.assign(cfg.study, { enabled: true, delayMin: 0, useAI: true });
+  cfg.calendar.enabled = false;
+  PaperExchange.reset(cfg);
+  const eng = new Engine(cfg);
+  const m = eng.market;
+  m.assets.set('X', { ...asset, name: 'X', dayVol: 1e9 });
+  const set = (bid, ask) => { m.mids.X = (bid + ask) / 2; m.bbo.set('X', { bid, ask, t: Date.now() }); };
+  set(99.99, 100.01);
+  eng.exchange = new PaperExchange(cfg, m);
+  eng.equityNow = 1000; eng.risk.update(eng.state, 1000); eng.ready = true;
+  eng.state.pending = {}; eng.state.meta = {}; eng.state.snaps = {}; // the state file is shared with the tests above
+  while (await eng.studyDue()) { /* so is the journal: clear the trades those tests closed */ }
+  const before = eng.snapshot().study;
+
+  // A followed account with no paper record yet is watched, not copied.
+  eng.wallets.copy = () => ({ n: 2, avgR: 0.4, sumR: 0.8, muted: false, proven: false });
+  eng.wallets.positioning = () => ({ longs: 1, shorts: 0 });
+  m.ensureCoin = async () => true;
+  const ev = { address: '0xabc0000000000000000000000000000000000001', coin: 'X', action: 'open', side: 'long', deltaUsd: 1e6, accountPct: 50, leverage: 5 };
+  await eng.onWalletEvent(ev);
+  assert.equal(eng.decisions[0].action, 'blocked');
+  assert.match(eng.decisions[0].detail, /not proven on paper yet \(2 of 6 paper copies, \+0\.4R avg\)/);
+  assert.equal(eng.exchange.positions().size, 0);
+  eng.wallets.copy = () => ({ n: 8, avgR: 0.4, sumR: 3.2, muted: false, proven: true });
+  await eng.onWalletEvent({ ...ev, action: 'increase' });
+  assert.ok(eng.state.meta.X, 'a proven account is copied');
+
+  // Stop it out and study it.
+  set(98.0, 98.02);
+  await eng.tick(m.mids);
+  assert.equal(eng.state.meta.X, undefined);
+  const [t] = eng.journal.closedTrades('paper', 1);
+  assert.ok(eng.state.snaps[t.id].troughR <= -1, 'the worst point was remembered for the post-mortem');
+  assert.equal(await eng.studyDue(), 1);
+  const pm = eng.journal.postmortem(t.id);
+  assert.equal(pm.by, 'rules', 'no AI key: the rule-based reading is kept');
+  assert.equal(pm.cause, 'bad_signal');
+  assert.ok(pm.what.length > 20 && pm.r < -1);
+  assert.equal(eng.state.snaps[t.id], undefined);
+  assert.equal(await eng.studyDue(), 0, 'each trade is studied once');
+  const snap = eng.snapshot();
+  assert.equal(snap.study.posts[0].tradeId, t.id, 'newest first');
+  assert.equal(snap.study.posts.length, before.posts.length + 1);
+  assert.equal(snap.study.tally.losses, before.tally.losses + 1);
+  assert.equal((await eng.tradeChart({ id: t.id })).post.cause, 'bad_signal');
+
+  // News: every tradeable headline is paper-traded, real trades wait for that record.
+  set(99.99, 100.01);
+  eng.brain = { enabled: true, classifyNews: async () => ({ tradeable: true, coin: 'X', direction: 'short', confidence: 0.9, impact: 0.9, horizonMin: 60, summary: 'test headline' }) };
+  m.resolve = c => c; m.snapshot = () => ({ coin: 'X' }); m.atrPct = () => 0.4;
+  const item = { coins: ['X'], macro: false, source: 'T', text: 'X hacked', url: '', ts: Date.now(), ageSec: 1 };
+  await eng.onNews(item);
+  assert.equal(eng.decisions[0].action, 'blocked');
+  assert.match(eng.decisions[0].detail, /news trading is not proven on paper yet \(0 of 8/);
+  assert.ok(eng.shadow.find('news', 'all', 'X'), 'the headline is traded on paper');
+  cfg.risk.provenOnly = false;
+  await eng.onNews({ ...item, text: 'X hacked again' });
+  assert.equal(eng.state.meta.X?.strategy, 'news', 'with the gate off it trades at once');
+  assert.ok(eng.state.meta.X.stopPct >= cfg.risk.minStopPct);
   eng.journal.db.close();
 });
