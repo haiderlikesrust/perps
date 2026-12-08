@@ -14,7 +14,8 @@
     "status": "node src/main.js status",
     "selftest": "node src/main.js selftest",
     "test": "node --test test/",
-    "lab": "node src/main.js lab"
+    "lab": "node src/main.js lab",
+    "calendar": "node src/main.js calendar"
   },
   "dependencies": {
     "@nktkas/hyperliquid": "^0.33.3",

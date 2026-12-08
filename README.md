@@ -37,7 +37,7 @@ The web UI shows everything the bot is doing, live:
 - **Strategies** — the pool with backtest, paper-test and live results; click a row to read its rules. The paper trades behind those records, evolution rounds and the AI's lessons.
 - **Lab** — the strategy factory: how many strategies were built, how many survived the backtest, every candidate now trading on paper with its record and how close it is to graduating, and what graduated or was dropped.
 - **AI** — spend against the daily cap, every model call with its answer, each approve / veto decision, and what the vetoed trades would have made.
-- **News**, **Whales**, **Market** — headlines and AI verdicts, followed accounts with their positions and what copying each one has earned on paper, tracked markets.
+- **News**, **Whales**, **Market** — the week's economic calendar and what the bot does around each release, headlines and AI verdicts, followed accounts with their positions and what copying each one has earned on paper, tracked markets.
 - **Risk** — what is at risk right now, how close the bot is to each limit, and the rules in force.
 - **Settings** — risk limits, entry orders, AI budget, news, whale, strategy and lab thresholds, one group at a time with a search box. Changes apply at once, without a restart. They are saved in `data/settings.json` and override `config.js`; every setting has a fixed allowed range. The trading mode (paper / testnet / live) can only be changed in `config.js`.
 - **System** — connection health, backups and the full log.
@@ -112,10 +112,31 @@ The defaults are aggressive on purpose (up to 25x, 2.5% of equity risked per tra
 - **Stop always inside liquidation** — leverage is reduced automatically if the stop would sit too near the liquidation price.
 - **Same-direction limits** — coins move together, so four longs are really one big long. At most `maxSameSidePositions` (3) positions point the same way, and net exposure (longs minus shorts) is capped at `maxNetExposureX` (12×) equity. Resting entry orders count.
 - **Break-even and trailing stops**, time stops, per-coin cooldowns.
+- **Economic calendar** — no new rule or whale-copy entries around scheduled US releases (see below).
 - **Loss-streak pause**, **daily loss limit** (15%), and a **max-drawdown kill switch** (45% from peak: closes everything and halts until you press Resume).
 - In testnet/live, stop-loss and take-profit orders rest **on the exchange**, so they survive a crash or power cut. If a stop can't be placed the position is closed immediately.
 
 Want it wilder or tamer? Change `maxLeverage`, `riskPerTradePct` and `maxOpenPositions` — in `config.js`, or on the dashboard's Settings page. `riskPerTradePct` is the one that matters most: at 2.5% it takes ~28 straight losses to halve the account; at 10% it takes 7.
+
+## The economic calendar (config.js → `calendar`)
+
+Fed decisions, CPI and the jobs report move crypto more than most crypto news, and they happen at a minute known days ahead. The rule strategies know nothing about that schedule, and price in those minutes runs through stops in both directions.
+
+The bot reads the week's schedule from [Forex Factory](https://www.forexfactory.com/calendar)'s free calendar export, once an hour. For every high-impact US release:
+
+- **New entries are held back** from 30 minutes before to 15 minutes after (`mode: 'block'`). Resting entry orders are pulled when the window opens. `'reduce'` trades smaller instead; `'off'` only informs the AI.
+- **News trades are never held back.** They are the reaction to the release; the number itself reaches the bot through the news feed within seconds.
+- **The AI is told** what is coming: the trade-approval and position-review models get the next 24 hours of releases, and the news model gets the forecast while a release is being published, so it can tell a surprise from an in-line number.
+- **Paper tests sit the window out too**, so a strategy's paper record shows what trading it for real would have done.
+
+Open positions are not touched: their stops stay where they are.
+
+```powershell
+npm run calendar
+```
+Print this week's watched releases and when entries are held.
+
+The export gives times, forecasts and previous values, not the actual numbers, and it can only be read a couple of times every five minutes. Forex Factory's own pages block automated readers, so nothing else on the site is used.
 
 ## Modes (config.js → `mode`)
 
@@ -191,13 +212,14 @@ src/engine.js        orchestration: signals → AI → risk → orders
 src/strategies/      genome DSL, seeds, backtester, strategy pool, strategy lab (lab.js)
 src/ai/              OpenRouter client, prompts, evolver
 src/news.js          real-time news sources
+src/calendar.js      scheduled economic releases (Forex Factory) and the entry hold around them
 src/wallets.js       leaderboard scan + account tracking
 src/exchange/        paper simulator and live Hyperliquid execution
 src/shadow.js        paper forward tests: strategies, whale copies, AI vetoes
 src/risk.js          sizing, exposure limits and circuit breakers
 src/settings.js      what the dashboard may change, and within which range
 src/selftest.js      the testnet / AI self-check
-data/                journal.db (trades), strategies.json (the evolving pool), shadow.json (paper tests), lab.json (lab candidates),
+data/                journal.db (trades), strategies.json (the evolving pool), shadow.json (paper tests), lab.json (lab candidates), calendar.json (this week's releases),
                      settings.json (dashboard changes), backups/, bot.log, candle cache
 ```
 
@@ -209,4 +231,5 @@ data/                journal.db (trades), strategies.json (the evolving pool), s
 - Paper fills are optimistic compared with a real order book, especially on small coins. Limit orders are simulated conservatively (they fill only once the market has traded through their price), but queue position on a real book is still unknowable.
 - Limit entries miss trades: the ones that run away without looking back never fill, and those are often the best ones. The backtest and the paper test both account for that, but it is a real cost.
 - The strategy lab tests thousands of ideas, so some of what graduates is luck. The strict bars, the paper test and the reduced starting size limit the damage; they do not remove it.
+- The calendar hold is a blunt rule: it skips some good trades along with the whipsaws, and it only knows scheduled releases. A surprise announcement is still only caught by the news feed.
 - The paper forward test needs time — a 1-hour strategy can take a week or more to collect enough trades to be judged.

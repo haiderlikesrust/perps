@@ -47,6 +47,14 @@ export const SPEC = [
     N('news.maxAgeSec', 'Max news age', 10, 600, 10, 's'),
     B('news.tradeWithoutAI', 'Trade news without AI', 'Keyword matching only — weak.'),
   ] },
+  { group: 'Economic calendar', desc: 'What happens around scheduled releases such as Fed decisions and CPI (schedule from Forex Factory).', items: [
+    B('calendar.enabled', 'Use the economic calendar', 'Off = the bot ignores scheduled releases completely.'),
+    E('calendar.mode', 'Around a release', ['block', 'reduce', 'off'], 'Block = no new entries. Reduce = smaller size. Off = only the AI is told. News trades are never held back.'),
+    E('calendar.impact', 'Which releases', ['High', 'Medium'], 'High = rates, CPI, jobs. Medium adds the second tier.'),
+    N('calendar.beforeMin', 'Window opens', 0, 240, 5, 'min before'),
+    N('calendar.afterMin', 'Window closes', 0, 240, 5, 'min after'),
+    N('calendar.sizeMult', 'Size in reduce mode', 0.1, 1, 0.05, '×'),
+  ] },
   { group: 'Whale copying', desc: 'Which moves by followed accounts get copied.', items: [
     N('wallets.minNotionalUsd', 'Min move size', 1000, 5e6, 1000, '$'),
     N('wallets.minAccountPct', 'Min share of their account', 0.5, 50, 0.5, '%'),

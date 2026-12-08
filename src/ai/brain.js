@@ -11,6 +11,7 @@ Rules:
 - Tradeable means new, concrete and surprising: major exchange listings or delistings, hacks/exploits, regulatory or court decisions, ETF approvals/denials, large confirmed buys or sells, protocol failures or depegs, surprise macro prints or central-bank moves, statements by figures who directly move markets.
 - Market-wide news maps to BTC. Coin-specific news maps to that coin, which must be one of the listed candidates.
 - If the coin has already moved hard in the news direction (see its recent returns), it is likely priced in: lower your confidence.
+- If scheduled_release is present, an economic number is being published right now. A headline that carries the actual figure is the release itself: compare it with the forecast. A clear surprise is tradeable (higher inflation or higher rates than forecast is usually bearish for crypto, lower is bullish); a figure in line with the forecast is not.
 - confidence = how sure you are about the direction. impact = how large the move should be (1.0 = several percent within the hour).
 Reply with one JSON object only:
 {"tradeable": boolean, "coin": "TICKER" | null, "direction": "long" | "short" | "none", "confidence": 0-1, "impact": 0-1, "horizon_min": integer 10-240, "summary": "max 15 words"}`;
@@ -22,13 +23,14 @@ How to judge:
 - Favour confluence: several strategies agreeing, whales on the same side, supportive news.
 - Sizing is risk-based: the stop distance sets position size, so a wider stop does not mean more risk. Stops tighter than about 1x the 5m ATR are usually noise-stopped; fees are about 0.03-0.08% of notional per round trip.
 - size_mult scales the risk taken (1.0 = standard, up to 1.5 for the best setups, down to 0.3 for marginal ones).
+- scheduled_macro_events (when present) lists high-impact economic releases from the calendar with the minutes until each. They are not a direction signal. Price often whipsaws through stops around them: within about an hour before one, skip marginal setups and size the rest down.
 - You cannot exceed the hard limits listed in the input; they are enforced after you.
 Reply with one JSON object only:
 {"action": "open" | "skip", "confidence": 0-1, "size_mult": 0.3-1.5, "leverage": integer, "stop_pct": number, "tp_pct": number, "reason": "max 30 words"}`;
 
 const REVIEW_SYSTEM = `You manage the open positions of an automated high-leverage perpetual-futures system on Hyperliquid. For each position decide: hold, close now, or tighten the stop.
 ${UNTRUSTED}
-Guidance: let winners run (a trailing stop is already managed for you), cut positions whose reason for existing is gone (the signal failed, a contradicting headline, whales flipped), and do not close just because a trade is slightly red — the stop handles that. A tightened stop must be on the profitable side of the current stop and not closer than about 0.5x the 5m ATR to the current price.
+Guidance: let winners run (a trailing stop is already managed for you), cut positions whose reason for existing is gone (the signal failed, a contradicting headline, whales flipped), and do not close just because a trade is slightly red — the stop handles that. scheduled_macro_events (when present) lists high-impact economic releases and the minutes until each: tightening the stop of a profitable position shortly before one is reasonable, closing a position only because one is coming is not. A tightened stop must be on the profitable side of the current stop and not closer than about 0.5x the 5m ATR to the current price.
 Reply with one JSON object only:
 {"positions": [{"coin": "TICKER", "action": "hold" | "close" | "tighten", "new_stop_price": number | null, "reason": "max 20 words"}]}`;
 
@@ -68,10 +70,10 @@ export class Brain {
   get enabled() { return this.llm.enabled; }
 
   /** Fast path: is this headline tradeable, on what, which way? */
-  async classifyNews(item, candidates) {
+  async classifyNews(item, candidates, release) {
     const out = await this.llm.json({
       tag: 'news', about: item.source, model: this.cfg.ai.fastModel, system: NEWS_SYSTEM, maxTokens: 220, temperature: 0.1, timeout: 9000, retries: 0,
-      user: { source: item.source, kind: item.kind || undefined, age_sec: Math.round((Date.now() - item.ts) / 1000), text: item.text.slice(0, 900), candidates },
+      user: { source: item.source, kind: item.kind || undefined, age_sec: Math.round((Date.now() - item.ts) / 1000), text: item.text.slice(0, 900), candidates, scheduled_release: release },
     });
     const direction = ['long', 'short'].includes(out.direction) ? out.direction : 'none';
     return {

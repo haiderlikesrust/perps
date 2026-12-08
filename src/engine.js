@@ -15,6 +15,7 @@ import { roundTrip } from './costs.js';
 import { runBackup, backupStatus } from './backup.js';
 import { NewsFeed, keywordClassify } from './news.js';
 import { WalletTracker } from './wallets.js';
+import { EconCalendar } from './calendar.js';
 import { clamp, log, logBuffer, readJson, writeJson, round, shortAddr } from './util.js';
 
 const BAR_MS = 300e3;
@@ -39,6 +40,7 @@ export class Engine {
     this.shadow = new ShadowBook(cfg, this.market); // paper forward tests: strategies, whale copies, AI vetoes
     this.wallets.copyStat = address => this.shadow.stat('wallet', address);
     this.lab = new StrategyLab(cfg);                // builds, screens and paper-tests new strategies in the background
+    this.calendar = new EconCalendar(cfg);          // scheduled macro releases: entries are held back around them
     this.stateFile = `state.${this.mode}.json`;
     this.state = readJson(this.stateFile, { meta: {}, cooldowns: {}, peakEquity: 0, day: '', dayStartEquity: 0, lossStreak: 0, pausedUntil: 0, halted: null, dayHalted: false, manualPause: false });
     this.state.pending ??= {};                                        // coin -> entry order resting on the book
@@ -79,6 +81,7 @@ export class Engine {
     this.news.onItem = item => { this.onNews(item).catch(e => log('news', e.stack || e.message, 'error')); };
     this.wallets.onEvent = ev => { this.onWalletEvent(ev).catch(e => log('wallets', e.stack || e.message, 'error')); };
     this.news.start();
+    this.calendar.start();
     this.wallets.start().catch(e => log('wallets', e.message, 'error'));
 
     this.scheduleBar();
@@ -97,7 +100,7 @@ export class Engine {
   async stop() {
     this.stopped = true;
     this.timers.forEach(clearInterval); clearTimeout(this.barTimer);
-    this.news.stop(); this.wallets.stop(); this.ws.stop(); this.mainWs.stop(); this.market.stop();
+    this.news.stop(); this.calendar.stop(); this.wallets.stop(); this.ws.stop(); this.mainWs.stop(); this.market.stop();
     this.market.saveAllCaches();
     this.shadow.save(); this.lab.save();
     this.save();
@@ -214,6 +217,10 @@ export class Engine {
     const closedT = await this.market.syncClosed();
     const signals = [];
     const scan = { ts: Date.now(), strategies: [], checks: 0, stale: 0, signals: 0 };
+    // Around a scheduled release real entries are held back, so the paper tests sit it out too: their record should
+    // show what trading the strategy for real would have done.
+    const hold = this.calendar.hold();
+    if (hold) scan.hold = hold.label;
     // Every rule strategy is evaluated: active ones trade, and all of them (benched included) are forward-tested on paper.
     for (const g of this.pool.rules()) {
       if (g.status === 'retired' || !Market.tfJustClosed(g.timeframe, closedT)) continue;
@@ -231,7 +238,7 @@ export class Engine {
         const stopPct = clamp(g.stopAtr * f.atr_pct[i], this.cfg.risk.minStopPct, this.cfg.risk.maxStopPct);
         const tpPct = stopPct * (g.tpAtr / g.stopAtr);
         // A limit entry waits one bar of the strategy's timeframe — the same rule the backtest uses.
-        this.shadow.open({ kind: 'strategy', ref: g.id, coin, side, stopPct, tpPct, maxHoldMs: g.maxHoldBars * tfMs, ttlMs: tfMs - 6000 });
+        if (!hold) this.shadow.open({ kind: 'strategy', ref: g.id, coin, side, stopPct, tpPct, maxHoldMs: g.maxHoldBars * tfMs, ttlMs: tfMs - 6000 });
         if (!live) continue;
         signals.push({
           ts: Date.now(), coin, side, strategy: g.id, reason: g.description, stopPct, tpPct, entryTtlMs: tfMs - 6000,
@@ -240,7 +247,7 @@ export class Engine {
       }
     }
     // Strategy-lab candidates: paper only, never real orders.
-    if (this.cfg.lab?.enabled) {
+    if (this.cfg.lab?.enabled && !hold) {
       for (const g of this.lab.candidates) {
         if (!Market.tfJustClosed(g.timeframe, closedT)) continue;
         scan.lab = (scan.lab || 0) + 1;
@@ -307,7 +314,7 @@ export class Engine {
     const stopPct = clamp(Math.max(1.5 * this.market.atrPct(ev.coin, '1h', 0), 3 * this.market.atrPct(ev.coin, '5m', 0.4)), this.cfg.risk.minStopPct, this.cfg.risk.maxStopPct);
     const ttlMs = this.cfg.entry.timeoutSec * 1000;
     // Every qualifying move is copied on paper, so each account earns a record of what following it is worth.
-    this.shadow.open({ kind: 'wallet', ref: ev.address, coin: ev.coin, side: ev.side, stopPct, tpPct: stopPct * 2.5, maxHoldMs: 24 * 3600e3, ttlMs });
+    if (!this.calendar.hold()) this.shadow.open({ kind: 'wallet', ref: ev.address, coin: ev.coin, side: ev.side, stopPct, tpPct: stopPct * 2.5, maxHoldMs: 24 * 3600e3, ttlMs });
     const sig = {
       ts: Date.now(), coin: ev.coin, side: ev.side, strategy: 'whale_copy', strength, stopPct, tpPct: stopPct * 2.5, maxHoldMs: 24 * 3600e3, entryTtlMs: ttlMs,
       reason: `top account ${shortAddr(ev.address)} (${ev.monthRoi != null ? `+${Math.round(ev.monthRoi * 100)}% month ROI` : 'manual follow'}${copy.n ? `, copying it on paper: ${copy.avgR >= 0 ? '+' : ''}${copy.avgR}R avg over ${copy.n}` : ''}) ${ev.action} ${ev.side} $${Math.round(ev.deltaUsd / 1e3)}k = ${ev.accountPct}% of its account at ${ev.leverage ?? '?'}x`,
@@ -330,7 +337,7 @@ export class Engine {
     if (this.brain.enabled) {
       if (this.newsInFlight >= 5) return; // burst protection
       this.newsInFlight++;
-      try { v = await this.brain.classifyNews(item, candidates); }
+      try { v = await this.brain.classifyNews(item, candidates, this.calendar.releaseNow()); }
       catch (e) { log('news', `classification failed: ${e.message}`, 'warn'); return; }
       finally { this.newsInFlight--; }
     } else if (this.cfg.news.tradeWithoutAI) v = keywordClassify(item);
@@ -366,7 +373,7 @@ export class Engine {
     if (this.state.meta[sig.coin]) return 'already in position';
     if (this.state.pending[sig.coin]) return 'entry order already resting';
     const book = this.book();
-    return this.risk.blocked(this.state, sig.coin, book.length) || this.risk.sameSideBlock(sig.side, book);
+    return this.risk.blocked(this.state, sig.coin, book.length) || this.risk.sameSideBlock(sig.side, book) || this.calendar.gate(!!sig.fast)?.block || null;
   }
 
   /** Everything open or resting, with its notional — what the exposure limits are measured against. */
@@ -398,7 +405,8 @@ export class Engine {
     const strat = this.pool.get(sig.strategy);
     // Smaller size while a strategy has no paper record yet, and for a lab graduate's first real trades.
     const onProbation = !!strat?.probation && strat.live.trades < (this.cfg.lab?.probationTrades ?? 5);
-    const weight = this.pool.weight(sig.strategy) * (strat?.unproven || onProbation ? this.cfg.evolution.forward?.unprovenSizeMult ?? 0.6 : 1);
+    const cal = this.calendar.gate(!!sig.fast); // 'reduce' mode: a scheduled release is close, trade smaller
+    const weight = this.pool.weight(sig.strategy) * (strat?.unproven || onProbation ? this.cfg.evolution.forward?.unprovenSizeMult ?? 0.6 : 1) * (cal?.sizeMult ?? 1);
     const d = { sizeMult: weight * (0.6 + 0.8 * sig.strength), leverage: sig.leverage ?? this.cfg.risk.maxLeverage, stopPct: sig.stopPct, tpPct: sig.tpPct, note: '' };
 
     if (this.cfg.ai.approveTrades && !sig.fast && this.brain.enabled) {
@@ -418,6 +426,7 @@ export class Engine {
         d.note = `conf ${ai.confidence}: ${ai.reason}`;
       } catch (e) { log('ai', `decision call failed (${e.message}) — using the strategy's own parameters`, 'warn'); }
     }
+    if (cal?.note) d.note = [d.note, cal.note].filter(Boolean).join(' · ');
 
     return this.enqueue(async () => {
       block = this.precheck(sig);
@@ -492,7 +501,8 @@ export class Engine {
     }
     const miss = why => { this.state.entryStats.missed++; this.save(); this.decision(o, 'missed', why); log('trade', `MISSED ${o.side} ${coin}: ${why}`); };
     if (r.status === 'gone') { drop(); return miss(`the exchange cancelled the entry order (${r.why || 'unknown'})`); }
-    const halt = this.state.halted || this.state.dayHalted || this.state.manualPause;
+    // A resting order is exactly what a release spike fills at the worst price: pull it when the window opens.
+    const halt = this.state.halted || this.state.dayHalted || this.state.manualPause || (this.calendar.hold() ? 'calendar' : null);
     if (Date.now() < o.expiresAt && !halt) return;
     let fill = null;
     try { fill = await this.exchange.cancelLimit(coin, o.oid); }
@@ -511,7 +521,7 @@ export class Engine {
         return this.finalizeOpen({ ...o, stopPx, tpPx }, f, 'market');
       } catch (e) { log('trade', `market fallback for ${coin} failed: ${e.message}`, 'warn'); }
     }
-miss(halt ? 'entry cancelled because trading is paused' : `limit at ${fmtPx(o.limitPx)} not filled within ${fmtDur(o.expiresAt - o.placedAt)} (price is now ${ranPct >= 0 ? '+' : ''}${ranPct.toFixed(2)}% from it)`);
+    miss(halt === 'calendar' ? `entry cancelled ahead of ${this.calendar.hold()?.label ?? 'a scheduled release'}` : halt ? 'entry cancelled because trading is paused' : `limit at ${fmtPx(o.limitPx)} not filled within ${fmtDur(o.expiresAt - o.placedAt)} (price is now ${ranPct >= 0 ? '+' : ''}${ranPct.toFixed(2)}% from it)`);
   }
 
   /** Pull a resting entry order (dashboard button, opposite signal, whale already out, close-all). */
@@ -546,6 +556,7 @@ miss(halt ? 'entry cancelled because trading is paused' : `limit at ${fmtPx(o.li
       btc: sig.coin === 'BTC' ? undefined : pick(this.market.snapshot('BTC'), ['ret_15m_pct', 'ret_1h_pct', 'ret_4h_pct', 'change_24h_pct', 'trend_1h_pct', 'rsi14_1h']),
       tracked_top_accounts: { ...this.wallets.positioning(sig.coin), recent_moves: this.wallets.events.filter(e => e.coin === sig.coin).slice(0, 5).map(e => ({ min_ago: Math.round((Date.now() - e.ts) / 60e3), action: e.action, side: e.side, usd_k: Math.round(e.deltaUsd / 1e3), account_pct: e.accountPct })) },
       recent_news: this.news.context(sig.coin),
+      scheduled_macro_events: this.calendar.brief(),
       account: {
         equity: round(this.equityNow, 2), day_pnl_pct: dayPnl, open_positions: Object.values(this.state.meta).map(m => ({ coin: m.coin, side: m.side, strategy: m.strategy, open_R: round(m.nowR ?? 0, 2) })),
         resting_entry_orders: Object.values(this.state.pending).map(o => ({ coin: o.coin, side: o.side, strategy: o.strategy })),
@@ -593,6 +604,7 @@ miss(halt ? 'entry cancelled because trading is paused' : `limit at ${fmtPx(o.li
     this.exchange.applyFunding();
     this.equityNow = await this.exchange.equity();
     this.journal.addEquity(this.mode, this.equityNow);
+    this.calendarWatch();
     const trip = this.risk.update(this.state, this.equityNow);
     if (trip) {
       log('risk', `CIRCUIT BREAKER: ${trip.reason}${trip.flatten ? ' — closing all positions and halting. Resume from the dashboard.' : ' — no new entries until tomorrow (UTC).'}`, 'error');
@@ -601,10 +613,19 @@ miss(halt ? 'entry cancelled because trading is paused' : `limit at ${fmtPx(o.li
     this.save();
   }
 
+  /** Say so in the log when a release window opens or closes. */
+  calendarWatch() {
+    const w = this.calendar.window(), was = this.calWindow;
+    if (w && (!was || was.ts !== w.ts)) log('risk', `${w.label} at ${new Date(w.ts).toISOString().slice(11, 16)}Z — ${w.mode === 'block' ? 'no new entries (news trades excepted) and resting entry orders pulled' : `new entries at ×${this.cfg.calendar.sizeMult} size`} until ${new Date(w.until).toISOString().slice(11, 16)}Z`, 'warn');
+    else if (!w && was) log('risk', `${was.label}: the release window is over — entries back to normal`);
+    this.calWindow = w;
+  }
+
   async review() {
     const metas = Object.values(this.state.meta);
     if (!metas.length || !this.brain.enabled) return;
     const ctx = {
+      scheduled_macro_events: this.calendar.brief(Date.now(), 6, 60),
       positions: metas.map(m => ({
         coin: m.coin, side: m.side, strategy: m.strategy, entry_reason: m.reason, entry: m.entry, price: this.market.price(m.coin), stop: round(m.stop, 6), target: round(m.tp, 6),
         open_R: round(m.nowR ?? 0, 2), peak_R: round(m.peakR ?? 0, 2), held_min: Math.round((Date.now() - m.openedAt) / 60e3), max_hold_min: Math.round(m.maxHoldMs / 60e3),
@@ -733,6 +754,7 @@ miss(halt ? 'entry cancelled because trading is paused' : `limit at ${fmtPx(o.li
       breakdown: this.breakdown(),
       shadow: { ...this.shadow.view(), veto: this.shadow.stat('veto', 'all') },
       lab: this.lab.view(this.shadow),
+      calendar: this.calendar.view(),
       backup: backupStatus(),
       stats: this.journal.stats(this.mode),
       trades: this.journal.closedTrades(this.mode, 80),

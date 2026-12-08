@@ -382,3 +382,94 @@ test('lab: only a clear paper record graduates — into the pool, on probation, 
   const again = lab.judge({ pool, shadow: sh });
   assert.equal(again.graduated.length + again.dropped.length, 0);
 });
+
+// ------------------------------------------------------------------------------------------------ economic calendar
+const { EconCalendar } = await import('../src/calendar.js');
+
+test('calendar: watched releases open a window that blocks or shrinks rule entries, but never news trades', () => {
+  const cfg = clone(baseCfg);
+  Object.assign(cfg.calendar, { enabled: true, mode: 'block', beforeMin: 30, afterMin: 15, currencies: ['USD'], impact: 'High', sizeMult: 0.5 });
+  const cal = new EconCalendar(cfg);
+  const T = Date.parse('2026-12-09T19:00:00Z'), min = 60e3, iso = ms => new Date(ms).toISOString();
+  const n = cal.ingest([
+    { title: 'Federal Funds Rate', country: 'USD', date: '2026-12-09T14:00:00-05:00', impact: 'High', forecast: '4.25%', previous: '4.00%' },
+    { title: 'FOMC Statement', country: 'USD', date: iso(T), impact: 'High', forecast: '', previous: '' },
+    { title: 'FOMC Press Conference', country: 'USD', date: iso(T + 30 * min), impact: 'High', forecast: '', previous: '' },
+    { title: 'Crude Oil Inventories', country: 'USD', date: iso(T - 60 * min), impact: 'Low', forecast: '', previous: '' },
+    { title: 'Cash Rate', country: 'AUD', date: iso(T - 10 * min), impact: 'High', forecast: '', previous: '' },
+    { title: 'Italian Bank Holiday', country: 'EUR', date: iso(T), impact: 'Holiday', forecast: '', previous: '' },
+    { title: 'Broken row', country: 'USD', date: 'not a date', impact: 'High' },
+  ]);
+  assert.equal(n, 5, 'holidays and rows without a time are dropped');
+  const rel = cal.releases();
+  assert.deepEqual(rel.map(r => [r.label, r.items.length]), [['USD Fed rate decision', 2], ['USD Fed press conference', 1]], 'same-minute lines are one release; other currencies and low impact are not watched');
+
+  assert.equal(cal.window(T - 31 * min), null, 'nothing before the window opens');
+  const w = cal.window(T - 20 * min);
+  assert.equal(w.phase, 'before');
+  assert.equal(w.until, T + 45 * min, 'the press conference starts inside the first window, so they run together');
+  assert.match(cal.gate(false, T - 20 * min).block, /Fed rate decision in 20 min — no new entries until 19:45Z/);
+  assert.equal(cal.gate(true, T - 20 * min), null, 'a news trade is the reaction to the release: never held back');
+  assert.equal(cal.window(T + 10 * min).label, 'USD Fed press conference', 'the release still ahead names the window');
+  assert.ok(cal.hold(T + 40 * min) && !cal.hold(T + 46 * min), 'entries resume when the last window closes');
+
+  cfg.calendar.mode = 'reduce';
+  assert.equal(cal.hold(T), null);
+  assert.equal(cal.gate(false, T + 5 * min).sizeMult, 0.5);
+  cfg.calendar.mode = 'off';
+  assert.equal(cal.gate(false, T), null);
+  cfg.calendar.mode = 'block'; cfg.calendar.enabled = false;
+  assert.equal(cal.gate(false, T), null);
+  assert.equal(cal.brief(T), undefined);
+  cfg.calendar.enabled = true;
+
+  // What the models are told.
+  const brief = cal.brief(T - 90 * min);
+  assert.deepEqual(brief[0], { event: 'USD Federal Funds Rate', impact: 'high', in_min: 90, forecast: '4.25%', previous: '4.00%' });
+  assert.equal(brief.length, 3);
+  assert.equal(cal.releaseNow(T - 90 * min), undefined);
+  assert.equal(cal.releaseNow(T + 2 * min).length, 2, 'the news model is told a print is out right now');
+  assert.throws(() => cal.ingest('<html>rate limited</html>'), /not a list/);
+  assert.equal(cal.events.length, 5, 'a bad reply keeps the last good copy');
+  assert.equal(new EconCalendar(cfg).events.length, 5, 'the schedule survives a restart');
+});
+
+test('engine: inside a release window a rule signal is refused, a resting order is pulled, and news still trades', async () => {
+  const { Engine } = await import('../src/engine.js');
+  const cfg = clone(baseCfg);
+  Object.assign(cfg.entry, { mode: 'limit', timeoutSec: 60, onTimeout: 'cancel' });
+  Object.assign(cfg.risk, { coinCooldownMin: 0 });
+  Object.assign(cfg.calendar, { enabled: true, mode: 'block', beforeMin: 30, afterMin: 15 });
+  PaperExchange.reset(cfg);
+  const eng = new Engine(cfg);
+  const m = eng.market;
+  for (const c of ['X', 'Y']) m.assets.set(c, { ...asset, name: c });
+  const set = (c, bid, ask) => { m.mids[c] = (bid + ask) / 2; m.bbo.set(c, { bid, ask, t: Date.now() }); };
+  set('X', 99.99, 100.01); set('Y', 49.99, 50.01);
+  eng.exchange = new PaperExchange(cfg, m);
+  eng.equityNow = 1000; eng.risk.update(eng.state, 1000);
+  const sig = (coin, side, extra = {}) => ({ ts: Date.now(), coin, side, strategy: 'whale_copy', strength: 0.7, stopPct: 1, tpPct: 2, maxHoldMs: 3600e3, entryTtlMs: 60e3, reason: 'test signal', ...extra });
+  const cpi = inMin => eng.calendar.ingest([{ title: 'CPI y/y', country: 'USD', date: new Date(Date.now() + inMin * 60e3).toISOString(), impact: 'High', forecast: '3.7%', previous: '3.7%' }]);
+
+  cpi(120); // two hours away: business as usual
+  await eng.handleSignal(sig('X', 'long'));
+  assert.ok(eng.state.pending.X, 'an entry order rests while the release is far off');
+
+  cpi(10); // the window is open
+  await eng.tick(m.mids);
+  assert.equal(eng.state.pending.X, undefined, 'the resting order is pulled');
+  assert.match(eng.decisions[0].detail, /cancelled ahead of USD CPI inflation/);
+  await eng.handleSignal(sig('Y', 'short'));
+  assert.equal(eng.decisions[0].action, 'blocked');
+  assert.match(eng.decisions[0].detail, /USD CPI inflation in 10 min/);
+  assert.equal(eng.context(sig('Y', 'short'), m.assets.get('Y'), { stopPct: 1, tpPct: 2, leverage: 10 }).scheduled_macro_events[0].event, 'USD CPI y/y');
+
+  await eng.handleSignal(sig('Y', 'short', { strategy: 'news', fast: true }));
+  assert.equal(eng.state.meta.Y?.entryType, 'market', 'a news trade goes through');
+
+  cfg.calendar.mode = 'reduce';
+  await eng.handleSignal(sig('X', 'long', { ts: Date.now() + 1, strategy: 'news', fast: false }));
+  assert.ok(eng.state.pending.X, 'reduce mode lets the entry through');
+  assert.match(eng.state.pending.X.note, /size ×0\.5/);
+  eng.journal.db.close();
+});

@@ -258,7 +258,7 @@ const rules = list => (list && list.length ? list.map(c => `<span class="rule">$
 
 // ---------------------------------------------------------------- state
 let S = null, curve = [], curveAt = 0, offline = false;
-const ui = { view: (location.hash || '#overview').slice(1), range: 24, feed: 'all', open: new Set(), logLevel: 'all', logQ: '', mouseX: null, wide: 0, labSort: 'edge', setGroup: 0, setQ: '' };
+const ui = { view: (location.hash || '#overview').slice(1), range: 24, feed: 'all', open: new Set(), logLevel: 'all', logQ: '', mouseX: null, wide: 0, labSort: 'edge', setGroup: 0, setQ: '', calAll: 0 };
 const VIEWS = [
   ['overview', 'Overview', '<path d="M3 13h4v8H3zM10 3h4v18h-4zM17 9h4v12h-4z"/>'],
   ['positions', 'Positions', '<path d="M3 17l5-6 4 4 8-10"/><path d="M15 5h5v5"/>'],
@@ -275,7 +275,7 @@ const VIEWS = [
 const SECTIONS = { overview: 'Trading', strategies: 'Strategies', ai: 'Signals', settings: 'Bot' };
 const KEYS = '1234567890';
 if (!VIEWS.some(v => v[0] === ui.view)) ui.view = 'overview';
-const GROUPS = { all: null, trades: ['trade'], signals: ['signal', 'scan'], ai: ['ai'], lab: ['lab', 'evolve'], news: ['news'], whales: ['whale', 'wallets'], risk: ['risk'] };
+const GROUPS = { all: null, trades: ['trade'], signals: ['signal', 'scan'], ai: ['ai'], lab: ['lab', 'evolve'], news: ['news'], whales: ['whale', 'wallets'], risk: ['risk', 'calendar'] };
 
 // ---------------------------------------------------------------- painting (only touches the DOM when the HTML actually changed)
 const painted = new Map();
@@ -317,7 +317,8 @@ const SKELETON = {
     ${card('s8', 'Model calls', slot('calls', 'scroll tall'), '<span class="hint">every request the bot sends to a model</span>', 'flush')}
     ${card('s4', 'Models', slot('models', 'rows'), '')}
     ${card('', 'Trade decisions', slot('decisions', 'scroll'), '<span class="hint">approved, resized, vetoed or blocked</span>')}</div>`,
-  news: () => `<div class="grid">${card('s8', 'Headlines', slot('news', 'scroll tall'), slot('newshint', 'hint'))}
+  news: () => `<div class="grid">${card('', 'Economic calendar', slot('cal', 'scroll short'), `${slot('calhint', 'hint')}<span class="grow"></span>${slot('calseg')}`, 'flush')}
+    ${card('s8', 'Headlines', slot('news', 'scroll tall'), slot('newshint', 'hint'))}
     ${card('s4', 'Sources', slot('sources', 'rows'), '')}</div>`,
   whales: () => `<div class="grid">${card('s8', 'Followed accounts', slot('accounts', 'scroll tall'), slot('whalehint', 'hint'), 'flush')}
     ${card('s4', 'Their combined book', slot('book', 'scroll tall'), '<span class="hint">net exposure</span>', 'flush')}
@@ -344,7 +345,9 @@ function mount() {
 }
 
 // ---------------------------------------------------------------- shared pieces
-const botState = s => (!s.ready ? ['Starting up', 'warn'] : s.halted ? ['Halted', 'bad'] : s.manualPause ? ['Paused by you', 'warn'] : s.dayHalted ? ['Daily loss limit', 'warn'] : s.pausedUntil ? [`Cooling off · ${until(s.pausedUntil)}`, 'warn'] : ['Trading', 'good']);
+const botState = s => (!s.ready ? ['Starting up', 'warn'] : s.halted ? ['Halted', 'bad'] : s.manualPause ? ['Paused by you', 'warn'] : s.dayHalted ? ['Daily loss limit', 'warn'] : s.pausedUntil ? [`Cooling off · ${until(s.pausedUntil)}`, 'warn'] : s.calendar.window?.mode === 'block' ? [`On hold · ${s.calendar.window.label}`, 'warn'] : ['Trading', 'good']);
+const calRule = c => (!c.enabled ? 'the calendar is switched off' : c.mode === 'block' ? `new entries pause ${c.beforeMin} min before to ${c.afterMin} min after` : c.mode === 'reduce' ? `entries at ×${c.sizeMult} size from ${c.beforeMin} min before to ${c.afterMin} min after` : 'only the AI is told');
+const calIn = t => (t - now() >= 48 * 3600e3 ? `${Math.round((t - now()) / 86400e3)} days` : until(t));
 const isPaused = s => !!(s.manualPause || s.halted || s.dayHalted || s.pausedUntil);
 
 const holdMax = ms => (Math.round(ms / 60e3) >= 120 ? `${(ms / 3600e3).toFixed(0)}h` : `${Math.round(ms / 60e3)}m`);
@@ -474,6 +477,7 @@ const RENDER = {
       row('Position review', !s.ai.enabled ? 'off' : !s.positions.length ? 'nothing to review' : d.nextReviewAt > now() ? `in ${until(d.nextReviewAt)}` : 'due', '', s.ai.enabled && s.positions.length ? 'good' : ''),
       row('Strategy lab', !s.lab.enabled ? 'off' : s.lab.running ? 'building a batch…' : `${s.lab.candidates.length} on paper`, s.lab.enabled ? `${N(s.lab.stats.tested).toLocaleString('en-US')} built · ${s.lab.stats.graduated} graduated${s.lab.nextRoundAt > now() ? ` · next batch in ${until(s.lab.nextRoundAt)}` : ''}` : 'turn it on in Settings', !s.lab.enabled ? '' : s.lab.running ? 'busy' : 'good'),
       row('Strategy research', d.evolving ? 'running now…' : d.nextEvolveAt > now() ? `in ${until(d.nextEvolveAt)}` : d.nextEvolveAt ? 'due' : 'off', `generation ${s.generation}`, d.evolving ? 'busy' : 'good'),
+      (c => row('Economic calendar', !c.enabled ? 'off' : c.window ? (c.window.mode === 'block' ? 'entries on hold' : 'smaller entries') : c.next ? `next in ${calIn(c.next.ts)}` : 'nothing scheduled', !c.enabled ? '' : c.window ? `${esc(c.window.label)} · until ${hm(c.window.until)}` : c.next ? `${esc(c.next.label)} · ${dt(c.next.ts)}` : 'no watched release left this week', !c.enabled ? '' : c.window || c.health.ok === false ? 'warn' : 'good'))(s.calendar),
       row('Orders', d.working || d.queue ? `working · ${d.queue} queued` : s.pending.length ? `${s.pending.length} waiting to fill` : 'idle', isPaused(s) ? 'new entries are paused' : s.entry.mode === 'limit' ? `limit entries · ${s.entry.stats.filled} filled, ${s.entry.stats.missed} missed` : 'market entries', d.working || d.queue ? 'busy' : isPaused(s) ? 'warn' : 'good'),
     ].join(''));
 
@@ -607,7 +611,17 @@ const RENDER = {
   },
 
   news(s) {
-    const h = s.health.news;
+    const h = s.health.news, c = s.calendar;
+    put('calhint', `${esc(c.currencies.join(', '))} ${esc(String(c.impact).toLowerCase())}-impact releases · ${calRule(c)} · ${c.health.ok === false ? (c.fetchedAt ? `feed not answering, showing the copy from ${ago(c.fetchedAt)} ago` : 'feed not answering') : c.fetchedAt ? `from Forex Factory, checked ${ago(c.health.at || c.fetchedAt)} ago` : 'loading…'}`);
+    put('calseg', `<div class="seg">${[[0, 'Watched'], [1, 'All high-impact']].map(([v, l]) => `<button data-act="calall" data-v="${v}" class="${ui.calAll === v ? 'on' : ''}">${l}</button>`).join('')}</div>`);
+    const b = c.beforeMin * 60e3, a = c.afterMin * 60e3;
+    const rel = [...c.releases.map(r => ({ ...r, watched: true })), ...(ui.calAll ? c.others.map(o => ({ ts: o.ts, label: `${o.currency} ${o.title}`, items: [o], watched: false })) : [])].sort((x, y) => x.ts - y.ts);
+    put('cal', table(['When', '#', 'Release', 'What is published', 'Effect on the bot'], rel.map(r => {
+      const live = r.watched && c.enabled && c.mode !== 'off' && now() >= r.ts - b && now() <= r.ts + a, past = r.ts <= now();
+      const effect = !r.watched ? '<span class="mut">not watched</span>' : !c.enabled ? '<span class="mut">calendar off</span>' : live ? chip(c.mode === 'block' ? `entries on hold until ${hm(r.ts + a)}` : `×${c.sizeMult} size until ${hm(r.ts + a)}`, 'warn') : past ? '<span class="mut">done</span>' : c.mode === 'block' ? `no new entries ${hm(r.ts - b)} – ${hm(r.ts + a)}` : c.mode === 'reduce' ? `×${c.sizeMult} size ${hm(r.ts - b)} – ${hm(r.ts + a)}` : 'the AI is told';
+      return [`<span class="${past ? 'mut' : ''}">${dt(r.ts)}</span>`, past ? `<span class="mut">${ago(r.ts)} ago</span>` : `in ${calIn(r.ts)}`, `<b>${esc(r.label)}</b>`,
+        `<div class="wraps">${r.items.map(i => `${esc(i.title)}${i.forecast || i.previous ? ` <b>${esc(i.forecast || '—')}</b> <span class="mut">forecast · was ${esc(i.previous || '—')}</span>` : ''}`).join('<br>')}</div>`, effect];
+    }), c.enabled ? (c.fetchedAt ? 'No watched releases left this week.' : c.health.ok === false ? `The calendar feed is not answering: ${c.health.error}. The bot retries every 10 minutes.` : 'Loading the calendar…') : 'The economic calendar is switched off (Settings → Economic calendar).'));
     put('newshint', `${h.received} received · only headlines under ${s.newsCfg.maxAgeSec}s old can trigger a trade`);
     put('news', s.news.length ? s.news.map(n => { const u = safeUrl(n.url), body = esc(n.text); return `<div class="item"><div class="meta"><span>${ago(n.ts)} ago</span><span>${esc(n.source)}</span>${n.fresh ? chip('fresh', 'acc') : ''}${n.macro ? chip('macro') : ''}${n.coins.map(c => chip(esc(c))).join('')}</div>
       <div>${u ? `<a href="${u}" target="_blank" rel="noopener noreferrer">${body}</a>` : body}</div>${n.verdict ? `<div class="more">${/^not tradeable/.test(n.verdict) ? '' : '<i class="state good"></i>'}AI · ${esc(n.verdict)}</div>` : ''}</div>`; }).join('') : empty('Waiting for headlines…'));
@@ -646,6 +660,7 @@ const RENDER = {
       row('Hyperliquid', h.exchange.up ? 'connected' : 'reconnecting…', `${h.exchange.subs} live feeds · last message ${ago(h.exchange.lastMsgAt)} ago`, h.exchange.up ? 'good' : 'warn'),
       row('News feeds', !h.news.enabled ? 'off' : h.news.pushUp ? 'connected' : 'reconnecting…', `${Object.values(h.news.sources || {}).filter(x => x.ok).length} of ${Object.keys(h.news.sources || {}).length} polled sources ok`, h.news.pushUp ? 'good' : 'warn'),
       row('Whale tracker', `${h.wallets.loaded} / ${h.wallets.following}`, h.wallets.lastPollAt ? `last look ${ago(h.wallets.lastPollAt)} ago${h.wallets.stream.enabled ? ` · live feed on ${h.wallets.stream.live}` : ''}` : '', h.wallets.loaded ? 'good' : 'warn'),
+      (c => row('Economic calendar', !c.enabled ? 'off' : c.health.ok === false ? 'failing' : c.health.ok ? 'ok' : 'loading…', !c.enabled ? '' : c.health.ok === false ? esc(c.health.error) : `Forex Factory · ${c.total} releases this week · checked ${ago(c.health.at || c.fetchedAt)} ago`, !c.enabled ? '' : c.health.ok === false ? 'bad' : c.health.ok ? 'good' : 'busy'))(s.calendar),
       row('AI', s.ai.enabled ? (s.ai.failures >= 3 ? 'failing' : 'ok') : 'no key', s.ai.enabled ? `${s.ai.callsToday} calls today` : 'running on rules only', s.ai.enabled ? (s.ai.failures >= 3 ? 'bad' : 'good') : 'warn'),
       row('Bot', s.ready ? 'running' : 'starting', `up ${ago(s.startedAt)} · ${s.mode} mode · ${d.queue} queued`, s.ready ? 'good' : 'busy'),
     ].join(''));
@@ -679,7 +694,7 @@ const RENDER = {
       g('Losses in a row', `${s.risk.lossStreak} of ${L.lossStreakPause.losses}`, s.risk.lossStreak, L.lossStreakPause.losses),
       s.risk.cooldowns.length ? `<div class="gauge"><div class="gl"><span>Resting after a trade</span></div><div style="margin-top:6px">${s.risk.cooldowns.map(c => chip(`${esc(c.coin)} ${until(c.until)}`)).join(' ')}</div></div>` : '',
     ].join(''));
-    put('limits', [row('Entry orders', s.entry.mode === 'limit' ? 'limit (maker fee)' : 'market', s.entry.mode === 'limit' ? 'news trades still go in at market' : ''), row('Leverage', `up to ${L.maxLeverage}×`), row('Risk per trade', `${L.riskPerTradePct}% of equity`), row('Same direction', `at most ${L.maxSameSidePositions} positions`), row('Net exposure', `at most ${L.maxNetExposureX}× equity`), row('Stop distance', `${L.minStopPct}% – ${L.maxStopPct}%`), row('Stop to entry at', `+${L.breakevenAtR}R`), row('Trailing stop', `from +${L.trailStartR}R, ${L.trailDistR}R behind`), row('Rest per market', `${L.coinCooldownMin} min after closing`), row('Pause after', `${L.lossStreakPause.losses} losses for ${L.lossStreakPause.minutes} min`), row('Stop for the day at', `−${L.dailyLossLimitPct}%`), row('Close everything at', `−${L.maxDrawdownPct}% from peak`)].join(''));
+    put('limits', [row('Entry orders', s.entry.mode === 'limit' ? 'limit (maker fee)' : 'market', s.entry.mode === 'limit' ? 'news trades still go in at market' : ''), row('Leverage', `up to ${L.maxLeverage}×`), row('Risk per trade', `${L.riskPerTradePct}% of equity`), row('Same direction', `at most ${L.maxSameSidePositions} positions`), row('Net exposure', `at most ${L.maxNetExposureX}× equity`), row('Stop distance', `${L.minStopPct}% – ${L.maxStopPct}%`), row('Stop to entry at', `+${L.breakevenAtR}R`), row('Trailing stop', `from +${L.trailStartR}R, ${L.trailDistR}R behind`), row('Rest per market', `${L.coinCooldownMin} min after closing`), row('Pause after', `${L.lossStreakPause.losses} losses for ${L.lossStreakPause.minutes} min`), row('Stop for the day at', `−${L.dailyLossLimitPct}%`), row('Economic releases', !s.calendar.enabled || s.calendar.mode === 'off' ? 'not held back' : s.calendar.mode === 'block' ? 'no new entries' : `×${s.calendar.sizeMult} size`, !s.calendar.enabled || s.calendar.mode === 'off' ? '' : `${s.calendar.beforeMin} min before to ${s.calendar.afterMin} min after${s.calendar.next ? ` · next: ${esc(s.calendar.next.label)} in ${calIn(s.calendar.next.ts)}` : ''}`), row('Close everything at', `−${L.maxDrawdownPct}% from peak`)].join(''));
   },
 };
 
@@ -881,6 +896,7 @@ const ACT = {
   range: el => { ui.range = +el.dataset.v; curve = []; loadCurve(true); render(); },
   feed: el => { ui.feed = el.dataset.v; render(); },
   loglevel: el => { ui.logLevel = el.dataset.v; render(); },
+  calall: el => { ui.calAll = +el.dataset.v; render(); },
   toggle: el => { const id = el.dataset.id; ui.open.has(id) ? ui.open.delete(id) : ui.open.add(id); render(); },
   pause: () => (S && isPaused(S) ? cmd('resume', null, 'Entries resumed.') : cmd('pause', null, 'New entries paused. Open positions keep their stops.')),
   evolve: () => cmd('evolve', null, 'Research round started — watch the Strategies page.'),

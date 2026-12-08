@@ -137,6 +137,22 @@ export default {
     probationTrades: 5,      // a graduate trades at reduced size (evolution.forward.unprovenSizeMult) for its first real trades
   },
 
+  // Economic calendar: the week's scheduled macro releases (Fed decisions, CPI, jobs) from Forex Factory's free
+  // calendar export. Crypto whipsaws through stops in the minutes around them and the rule strategies know nothing
+  // about the schedule, so around a watched release new entries are held back. News trades are not: they are the
+  // reaction to the release. The export has forecasts but not the actual numbers; those arrive through the news feed.
+  calendar: {
+    enabled: true,
+    url: 'https://nfs.faireconomy.media/ff_calendar_thisweek.json',
+    pollMinutes: 60,         // the schedule changes rarely, and the feed limits how often it can be read
+    currencies: ['USD'],     // whose releases matter; crypto trades off the dollar
+    impact: 'High',          // 'High' = only the big ones (rates, CPI, jobs); 'Medium' also covers the second tier
+    mode: 'block',           // 'block' = no new entries in the window; 'reduce' = smaller size; 'off' = only tell the AI
+    beforeMin: 30,           // the window opens this long before a release ...
+    afterMin: 15,            // ... and closes this long after it
+    sizeMult: 0.5,           // size multiplier in 'reduce' mode
+  },
+
   backup: { enabled: true, keepDays: 7 }, // daily snapshot of the journal and state files in data/backups/
 
   // The dashboard always asks for the password in DASHBOARD_PASSWORD (.env). host '127.0.0.1' = this computer only;
