@@ -139,7 +139,7 @@ export class Brain {
 
   /** Why did this one trade win or lose? `facts` from study.tradeFacts, `reading` from study.diagnose. */
   async postmortem(facts, reading) {
-    const out = await this.llm.json({ tag: 'postmortem', about: `${facts.side} ${facts.coin} ${facts.result_R}R`, model: this.cfg.ai.decisionModel, system: POSTMORTEM_SYSTEM, maxTokens: 380, temperature: 0.2, timeout: 30000, user: { trade: facts, rule_based_reading: { cause: reading.cause, quality: reading.quality, what_happened: reading.what } } });
+    const out = await this.llm.json({ tag: 'postmortem', about: `${facts.side} ${facts.coin} ${facts.result_R}R`, model: this.cfg.ai.decisionModel, system: POSTMORTEM_SYSTEM, maxTokens: 800, temperature: 0.2, timeout: 30000, user: { trade: facts, rule_based_reading: { cause: reading.cause, quality: reading.quality, what_happened: reading.what } } });
     const txt = (x, n) => (x && typeof x === 'string' && !/^(null|none|n\/a)$/i.test(x.trim()) ? x.trim().slice(0, n) : null);
     return {
       cause: CAUSES[out.cause] ? out.cause : reading.cause, quality: ['sound', 'flawed', 'unclear'].includes(out.quality) ? out.quality : reading.quality,
