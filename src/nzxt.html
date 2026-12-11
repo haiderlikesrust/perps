@@ -46,18 +46,20 @@
   #fg .v { margin-top: 6px; display: flex; align-items: baseline; justify-content: center; gap: 9px; }
   #fg b { font-size: 40px; font-weight: 680; letter-spacing: -.5px; } #fg em { font-style: normal; font-size: 23px; font-weight: 600; color: #d0d4e0; }
 
-  /* The second screen: the market pet. The two screens share the ring and the clock and fade into each other. */
-  #pet { position: absolute; inset: 0; opacity: 0; transition: opacity .5s; }
-  .s-pet #pet { opacity: 1; } .s-pet #rows, .s-pet #foot { opacity: 0; } .stale.s-pet #pet { opacity: .4; }
+  /* The second screen: the market pet. The two screens share the ring and the clock. The prices fade; the pet's screen
+     opens and closes like an iris from the middle of the display. */
+  #pet { position: absolute; inset: 0; clip-path: circle(0px at 320px 338px); transition: clip-path .75s cubic-bezier(.65, 0, .25, 1), opacity .5s; }
+  .s-pet #pet { clip-path: circle(340px at 320px 338px); } .s-pet #rows, .s-pet #foot { opacity: 0; } .stale.s-pet #pet { opacity: .4; }
   #say { position: absolute; top: 124px; left: 98px; width: 444px; height: 98px; display: flex; align-items: flex-end; justify-content: center; text-align: center; font-size: 28px; font-weight: 600; line-height: 1.15; color: #eef0f7; }
-  #say span { transition: opacity .3s; }
-  #pet-art { position: absolute; left: 188px; top: 227px; width: 264px; height: 220px; display: block; }
-  #pet-art.m-moon { animation: hop .5s steps(1) infinite; } #pet-art.m-happy { animation: bob 1s steps(1) infinite; }
-  #pet-art.m-calm { animation: breathe 2.4s steps(1) infinite; } #pet-art.m-worried { animation: shiver .18s steps(1) infinite; }
-  @keyframes hop { 0% { transform: translateY(0); } 50% { transform: translateY(-16px); } }
-  @keyframes bob { 0% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
-  @keyframes breathe { 0% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
-  @keyframes shiver { 0% { transform: translateX(-2px); } 50% { transform: translateX(2px); } }
+  #say-b { opacity: 0; }
+  #pet-art { position: absolute; left: 100px; top: 227px; width: 440px; height: 220px; display: block; overflow: visible; }
+  /* how the pill arrives when its screen opens, and how it changes from one activity to the next */
+  #pet-art.in-drop { animation: in-drop .8s cubic-bezier(.3, 1.45, .5, 1) .12s backwards; } @keyframes in-drop { from { transform: translateY(-330px); } }
+  #pet-art.in-rise { animation: in-rise .8s cubic-bezier(.3, 1.45, .5, 1) .12s backwards; } @keyframes in-rise { from { transform: translateY(330px); } }
+  #pet-art.in-roll { animation: in-roll .9s cubic-bezier(.2, .9, .3, 1) .12s backwards; } @keyframes in-roll { from { transform: translateX(-460px) rotate(-360deg); } }
+  #pet-art.in-pop { animation: in-pop .6s cubic-bezier(.3, 1.6, .5, 1) .15s backwards; } @keyframes in-pop { from { transform: scale(0); } }
+  #pet-art.swap { animation: swap .56s linear; }
+  @keyframes swap { 0% { transform: scale(1) rotate(0); opacity: 1; } 44% { transform: scale(.15) rotate(200deg); opacity: 0; } 50% { transform: scale(.15) rotate(-200deg); opacity: 0; } 100% { transform: scale(1) rotate(0); opacity: 1; } }
   #pet-mood { position: absolute; top: 457px; left: 0; right: 0; text-align: center; font-size: 26px; font-weight: 650; line-height: 1; color: #d6d9e4; }
   #pet-strip { position: absolute; top: 496px; left: 0; right: 0; display: flex; justify-content: center; gap: 20px; font-size: 22px; font-weight: 650; line-height: 1; white-space: nowrap; }
   #pet-strip span { color: #a4aabd; } #pet-strip b { font-weight: 650; margin-left: 6px; color: #a4aabd; } #pet-strip b.up { color: #48e6a8; } #pet-strip b.down { color: #ff7d7d; }
@@ -81,8 +83,8 @@
   <div id="date">connecting…</div>
   <div id="rows"></div>
   <div id="pet">
-    <div id="say"><span id="say-t"></span></div>
-    <svg id="pet-art" viewBox="0 0 24 20" shape-rendering="crispEdges" aria-hidden="true"></svg>
+    <div id="say"><span><span id="say-a"></span><span id="say-b"></span></span></div>
+    <svg id="pet-art" viewBox="0 0 44 22" shape-rendering="crispEdges" aria-hidden="true"></svg>
     <div id="pet-mood"></div>
     <div id="pet-strip"></div>
   </div>
@@ -178,82 +180,235 @@ function paint(d) {
 }
 
 // ---- the market pet: its mood follows the day's move in the three coins, and the line it says comes from the server
-// (written by an AI model, with stock lines when that is unavailable). Drawn pixel by pixel on a 24 × 20 grid.
+// (written by an AI model, with stock lines when that is unavailable). It is drawn pixel by pixel on a 44 × 22 grid, in
+// three layers — things behind it, the pill itself (which can move), things in front — and it keeps itself busy: every
+// few seconds it takes up another of the activities below.
 const K = '#0b0c12', WHITE = '#ffffff', PINK = '#ff8fa3', TEAR = '#4fb0ff';
 // A pill: cream above the seam, green below, with stub arms and feet. o/O outlines, w cream, W its highlight, c its shade,
 // g green, d its shade.
 const INK = { o: '#cdc7b1', w: '#f4f0e2', W: '#ffffff', c: '#dcd6c2', O: '#2f9a48', g: '#5ccb65', d: '#46b257' };
 const BODY = ['.......oooo.......', '.....oowwwwoo.....', '...oowwwwwwwwoo...', '..owwWWwwwwwwwwo..', '..owWWwwwwwwwwwo..', '..owWwwwwwwwwwwo..', '..owwwwwwwwwwwco..', '..owwwwwwwwwwwco..', '..owwwwwwwwwwwco..', '..owwwwwwwwwwwco..',
   '..OggggggggggggO..', '..OggggggggggggO..', '..OggggggggggggO..', '..OggggggggggggO..', '..OggggggggggddO..', '..OggggggggggddO..', '..OggggggggggddO..', '..OOggggggggggOO..', '...OOOOOOOOOOOO...', '.....ggg..ggg.....'];
-const OX = 3, OY = 0, COLS = 24, ROWS = 20; // where the body sits on the grid; the margin beside it is for sparkles
+const OX = 13, OY = 2; // where the pill stands on the grid: columns 13–30, feet on row 21, hands at columns 13 and 30
+const BODYPX = BODY.flatMap((row, y) => [...row].flatMap((ch, x) => (ch === '.' ? [] : [[x + OX, y + OY, INK[ch]]])));
 const both = pts => pts.flatMap(([x, y, c]) => [[x, y, c], [17 - x, y, c]]); // the pill is symmetric
-const ARMS_DOWN = both([[1, 10, INK.O], [0, 11, INK.O], [1, 11, INK.g], [2, 11, INK.g], [1, 12, INK.O]]);
-const ARMS_UP = both([[1, 8, INK.O], [0, 9, INK.O], [1, 9, INK.g], [0, 10, INK.O], [1, 10, INK.g], [2, 10, INK.g], [1, 11, INK.O]]);
+const ARM = { d: [[1, 10, 'O'], [0, 11, 'O'], [1, 11, 'g'], [2, 11, 'g'], [1, 12, 'O']], u: [[1, 8, 'O'], [0, 9, 'O'], [1, 9, 'g'], [0, 10, 'O'], [1, 10, 'g'], [2, 10, 'g'], [1, 11, 'O']] };
+const arms = code => [...ARM[code[0]].map(([x, y, c]) => [OX + x, OY + y, INK[c]]), ...ARM[code[1]].map(([x, y, c]) => [OX + 17 - x, OY + y, INK[c]])]; // 'du' = left down, right up
 const OPEN = [[5, 5, WHITE], [6, 5, K], [5, 6, K], [6, 6, K], [11, 5, WHITE], [12, 5, K], [11, 6, K], [12, 6, K]];
 const SHUT = both([[5, 6, K], [6, 6, K]]);
 const CHEEKS = both([[3, 8, PINK], [4, 8, PINK]]);
-const eyes = f => (f % 16 === 15 ? SHUT : OPEN); // a blink every four seconds
+let shutEyes = false;
+const eyes = f => (shutEyes || f % 16 === 15 ? SHUT : OPEN); // a blink every four seconds
 const twinkle = (pts, f, c) => pts.flatMap(([x, y], i) => { const ph = (f + i * 2) % 6; return ph === 0 || ph === 2 ? [[x, y, c]] : ph === 1 ? [[x, y, WHITE], [x - 1, y, c], [x + 1, y, c], [x, y - 1, c], [x, y + 1, c]] : []; });
-// word and its colour · face: pixels on the body · arms · air: pixels around it (grid positions)
+// word and its colour · face: pixels on the pill · arms when the activity does not say · air: pixels around it ·
+// move: how the mood itself moves the pill, [right, down] in pixels of the grid
 const PET = {
-  moon: { word: 'over the moon', ink: '#ffd34d', arms: f => (f % 4 < 2 ? ARMS_UP : ARMS_DOWN),
+  moon: { word: 'over the moon', ink: '#ffd34d', arms: f => (f % 4 < 2 ? 'uu' : 'dd'), move: t => [0, [0, -0.7, -1.2, -0.7][t % 4]],
     face: () => [...both([[4, 6, K], [5, 5, K], [6, 5, K], [7, 6, K]]), ...CHEEKS, [7, 7, K], [8, 7, K], [9, 7, K], [10, 7, K], [7, 8, K], [8, 8, PINK], [9, 8, PINK], [10, 8, K], [8, 9, K], [9, 9, K]],
-    air: f => twinkle([[1, 4], [22, 6], [1, 15], [22, 14]], f, '#ffe98a') },
-  happy: { word: 'happy', ink: '#5ccb65', arms: f => (f % 16 < 2 ? ARMS_UP : ARMS_DOWN), // a little wave now and then
+    air: f => twinkle([[10, 5], [33, 7], [10, 16], [33, 15]], f, '#ffe98a') },
+  happy: { word: 'happy', ink: '#5ccb65', arms: f => (f % 16 < 2 ? 'uu' : 'dd'), move: t => [0, (t >> 2) % 2 ? -0.4 : 0],
     face: f => [...eyes(f), ...CHEEKS, [7, 7, K], [10, 7, K], [8, 8, K], [9, 8, K]],
-    air: f => twinkle([[1, 5], [22, 12]], f >> 1, '#b6f9de') },
+    air: f => twinkle([[10, 6], [33, 13]], f >> 1, '#b6f9de') },
   calm: { word: 'calm', ink: '#b3a6ff', face: f => [...eyes(f), ...CHEEKS, [8, 8, K], [9, 8, K]] },
-  worried: { word: 'worried', ink: '#6fa8ff',
+  worried: { word: 'worried', ink: '#6fa8ff', move: t => [t % 2 ? 0.15 : -0.15, 0],
     face: f => [...eyes(f), ...both([[5, 3, K], [6, 2, K]]), [7, 8, K], [8, 7, K], [9, 8, K], [10, 7, K], [14, 3 + (f % 4), TEAR], [14, 4 + (f % 4), TEAR]] },
-  wrecked: { word: 'wrecked', ink: '#a2a7b9',
+  wrecked: { word: 'wrecked', ink: '#a2a7b9', move: () => [0, 0.3],
     face: f => [...both([[4, 5, K], [6, 5, K], [5, 6, K], [4, 7, K], [6, 7, K]]), [8, 8, K], [9, 8, K], [7, 9, K], [10, 9, K], [5, 8 + (f % 4), TEAR], [12, 8 + ((f + 2) % 4), TEAR]] },
 };
-let pet = null, frame = 0, drawn = '';
+
+// ---- what the props are drawn with: one letter per colour, small pictures as rows of letters
+const PAL = { k: K, w: '#ffffff', e: '#e9e6da', y: '#ffcf40', Y: '#fff1a8', q: '#c9962a', r: '#ff5d5d', R: '#c43d3d', b: '#4fb0ff', B: '#2f7fd6', n: '#b8823f', N: '#7a5226', s: '#a3a9bc', S: '#646a80', D: '#33374a',
+  p: '#ff8fa3', P: '#e0607a', g: '#5ccb65', G: '#2f9a48', v: '#9d8cff', o: '#ff9a3c', c: '#8fe3ff', m: 'rgba(255,255,255,.3)', a: 'rgba(255,255,255,.65)' };
+const P = (x, y, rows, pal = PAL) => rows.flatMap((row, j) => [...row].flatMap((ch, i) => (ch === '.' ? [] : [[x + i, y + j, pal[ch] || PAL[ch]]])));
+const line = (x0, y0, x1, y1, c) => { const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) || 1, out = []; for (let i = 0; i <= n; i++) out.push([Math.round(x0 + ((x1 - x0) * i) / n), Math.round(y0 + ((y1 - y0) * i) / n), c]); return out; };
+const tri = (t, n) => { const k = ((t % (2 * n)) + 2 * n) % (2 * n); return k < n ? k : 2 * n - k; }; // 0 … n … 0
+const COIN = ['.yyy.', 'yYyyq', 'yYyyq', 'yyyyq', '.qqq.'], MINI = ['.y.', 'yYq', '.q.'];
+const NET = ['.nnnn.', 'nmmmmn', 'nmmmmn', 'nmmmmn', '.nnnn.'];
+const MON = ['SSSSSSSSSSS', 'SkkkkkkkkkS', 'SkkkkkkkkkS', 'SkkkkkkkkkS', 'SkkkkkkkkkS', 'SkkkkkkkkkS', 'SSSSSSSSSSS', '....SSS....', '..SSSSSSS..']; // screen inside: 9 × 5
+const NOTE = ['.xx', '.x.', 'xx.', 'xx.'], ZED = ['xxxx', '..x.', '.x..', 'xxxx'];
+const DUMB = ['SSS', '.s.', '.s.', 'SSS'];
+const BURGER = ['.nnnnnn.', 'nYnnnYnn', 'gGgGgGgg', 'NNNNNNNN', '.nnnnnn.'];
+const BOOK = ['RRRRRkRRRRR', 'RrrrrkrrrrR', 'RryyrkrrrrR', 'RrrrrkrrrrR', 'RRRRRkRRRRR'];
+const ART = ['bbbbbyyb', 'bbbbbyyb', 'bbbbbbbb', 'bbgbbbbb', 'bgggbbgb', 'gggggggg', 'gggggggg'];
+const ROCK = ['...SSSS...', '.SSsSSSSS.', 'SSSSSySSSS', 'SsSSSSSSyS', 'SSSySSSsSS', 'SSSSSSSSSS', 'SSsSSSySSS', 'SSSSSSSSSS'];
+const PIG = ['..p...p..', '.ppkkkpp.', 'ppppppppp', 'pkpppppPP', 'ppppppppp', '.p.p.p.p.'];
+const BUCKET = ['.sssss.', 's.....s', 'BBBBBBB', 'BbbbbbB', '.BbbbB.', '.BBBBB.'];
+
+// ---- the activities. Each gets its own clock (8 ticks a second) and the mood, and answers with any of:
+// arms 'dd' | 'uu' | 'du' | 'ud' · dx, dy (the pill moves) · shut (eyes closed) · back / held / front (pixels behind the
+// pill, moving with it, and in front of it). The third entry limits an activity to some moods.
+const ACTS = [
+  ['cleaning', t => { const s = tri(t >> 1, 4); return { arms: 'du', dx: s * 0.25, held: [...line(30, 11, 33 + s, 19, PAL.n), ...P(31 + s, 20, ['eeeee', 'e.e.e'])], back: [...P(2, 16, BUCKET), ...twinkle([[38, 17], [9, 12]], t >> 2, PAL.c)] }; }],
+  ['swimming', t => {
+    const water = [];
+    for (let x = 0; x < 44; x++) { const top = (x + (t >> 1)) % 6 < 3 ? 12 : 13; water.push([x, top, 'rgba(170,225,255,.9)']); for (let y = top + 1; y < 22; y++) water.push([x, y, 'rgba(47,127,214,.6)']); }
+    return { arms: (t >> 2) % 2 ? 'ud' : 'du', dx: 4 * Math.sin(t / 9), dy: 1.5 + 0.6 * Math.sin(t / 3),
+      front: [...water, [9, 20 - (t % 8), PAL.a], [35, 21 - ((t + 4) % 8), PAL.a], ...P(43 - ((t >> 1) % 52), 17, ['.oo.o', 'ooooo', '.oo.o'])] };
+  }],
+  ['hunting', t => {
+    const cx = 36 + Math.round(4 * Math.sin(t / 6)), cy = 6 + Math.round(3 * Math.sin(t / 4)), swing = t % 24 > 19, flap = t % 4 < 2 ? 0 : 1;
+    return { arms: swing ? 'dd' : 'du', dx: 2.5 * Math.sin(t / 6), dy: swing ? -1 : 0, back: [...P(cx, cy, COIN), [cx - 2, cy + flap, WHITE], [cx - 1, cy + 1, WHITE], [cx + 5, cy + 1, WHITE], [cx + 6, cy + flap, WHITE]],
+      held: swing ? [...line(30, 13, 34, 9, PAL.n), ...P(33, 4, NET)] : [...line(30, 11, 32, 5, PAL.n), ...P(30, 0, NET)] };
+  }],
+  ['investing', (t, mood) => {
+    const good = mood === 'moon' || mood === 'happy', bad = mood === 'worried' || mood === 'wrecked', step = t >> 3, n = 1 + (step % 6), px = [...P(32, 13, MON)];
+    for (let i = 0; i < 4; i++) { // four candles; the trend on the little screen follows the mood
+      const up = good ? (i + step) % 5 !== 0 : bad ? (i + step) % 5 === 0 : (i + step) % 2 === 0, lvl = good ? i : bad ? 3 - i : (i + step) % 3, h = 1 + ((i + step) % 2);
+      for (let k = 0; k < h; k++) px.push([34 + 2 * i, Math.max(14, 18 - lvl - k), up ? PAL.g : PAL.r]);
+    }
+    for (let k = 0; k < n; k++) px.push(...P(4, 21 - k, [k % 2 ? 'qqqqq' : 'yYyyy']));
+    px.push(...P(4, Math.min(20 - n, 6 + (t % 8) * 2), ['yYyyy']));
+    return { arms: (t >> 1) % 2 ? 'du' : 'dd', back: px };
+  }],
+  ['fishing', t => {
+    const bite = t % 40 > 31, pond = [];
+    for (let x = 31; x < 44; x++) for (let y = x > 31 && x < 43 ? 19 : 20; y < 22; y++) pond.push([x, y, y === 19 && (x + (t >> 2)) % 4 < 2 ? 'rgba(170,225,255,.9)' : PAL.B]);
+    return { arms: 'du', dy: bite && t % 2 ? -0.5 : 0, held: [...line(30, 11, 37, 3, PAL.n), ...line(37, 4, 37, bite ? 18 : 17, PAL.a), [37, bite ? 19 : 18, PAL.r]],
+      front: [...pond, ...(bite ? P(39, 14 - tri(t - 32, 4), ['.oo.o', 'ooooo', '.oo.o']) : [])] };
+  }],
+  ['lifting', t => { const up = (t >> 2) % 2; return { arms: up ? 'ud' : 'du', dy: t % 4 < 2 ? -0.3 : 0, held: [...P(10, up ? 8 : 12, DUMB), ...P(31, up ? 12 : 8, DUMB)], back: [[9, 4 + (t % 6), TEAR], [34, 2 + ((t + 3) % 6), TEAR]] }; }],
+  ['sleeping', t => ({ shut: true, arms: 'dd', dy: (t >> 3) % 2 ? 0.4 : 0,
+    held: P(15, 0, ['......vvvvv...', '....vvvvvvvvee', '...vvvvvvvv.ee', '.vvvvvvvvvvvv.', 'eeeeeeeeeeeeee']),
+    back: [...P(3, 2, ['..YY.', '.YY..', 'YYY..', 'YYY..', '.YY..', '..YY.']), ...twinkle([[9, 10], [40, 3]], t >> 2, PAL.Y),
+      ...[0, 1, 2].flatMap(i => { const ph = (t + i * 11) % 33; return P(32 + i * 3 + Math.round(ph / 8), 10 - Math.round(ph / 4), ZED, { x: `rgba(255,255,255,${(1 - ph / 40).toFixed(2)})` }); })] }), ['calm', 'happy', 'worried', 'wrecked']],
+  ['eating', t => { const n = (t >> 4) % 5, bite = t % 16 < 4; return { arms: 'uu', dy: bite ? -0.4 : 0, held: P(18, bite ? 11 : 12, BURGER.map(r => r.slice(0, 8 - n))), front: bite ? [[17 + (t % 3), 17, PAL.n], [26, 16 + (t % 3), PAL.n]] : [] }; }],
+  ['reading', t => ({ arms: 'dd', held: [...P(16, 12, BOOK), ...(t % 24 < 4 ? [[21 + (t % 24) - 2, 11, WHITE], [21 + (t % 24) - 2, 10, WHITE]] : [])],
+    back: [...P(34, 6, ['.YYY.', 'YYYYY', 'yyyyy']), ...line(36, 9, 36, 20, PAL.S), ...P(34, 21, ['SSSSS']), ...(t % 16 < 8 ? P(33, 9, ['m.....m']) : [])] })],
+  ['gaming', t => ({ arms: 'dd', dx: t % 6 < 1 ? 0.3 : 0, held: P(18, 13, ['.SSSSSS.', 'SrSSSSbS', 'SS....SS']),
+    back: [...P(32, 13, MON), [33, 14 + tri(t >> 1, 3), WHITE], [33, 15 + tri(t >> 1, 3), WHITE], [41, 16 - tri(t >> 1, 2), WHITE], [41, 17 - tri(t >> 1, 2), WHITE], [34 + tri(t, 6), 14 + tri(t + 2, 4), PAL.y]] })],
+  ['gardening', t => {
+    const h = Math.min(7, (t >> 3) % 11), px = [...P(34, 18, ['ooooooo', '.ooooo.', '.ooooo.', '..ooo..'])];
+    for (let k = 0; k < h; k++) px.push([37, 17 - k, PAL.G]);
+    if (h > 2) px.push([36, 15, PAL.g], [35, 14, PAL.g]); if (h > 4) px.push([38, 13, PAL.g], [39, 12, PAL.g]);
+    if (h > 6) px.push(...P(36, 8, ['.p.', 'pYp', '.p.']));
+    return { arms: 'du', back: px, held: P(29, 9, ['.sss....', 'sssss.ss', 'ssssss..', 'sssss...']), front: h < 7 ? [[37, 11 + (t % 6), TEAR], [36, 12 + ((t + 3) % 5), TEAR]] : [] };
+  }],
+  ['painting', t => {
+    const all = P(33, 7, ART), shown = Math.min(all.length, (t * 2) % (all.length + 24));
+    return { arms: 'du', back: [...line(33, 15, 31, 21, PAL.N), ...line(40, 15, 42, 21, PAL.N), ...line(36, 15, 37, 21, PAL.N), ...P(32, 6, ['nnnnnnnnnn', ...Array(7).fill('neeeeeeeen'), 'nnnnnnnnnn']), ...all.slice(0, shown)],
+      held: [...line(30, 11, 32, 9 + tri(t, 2), PAL.n), [33, 9 + tri(t, 2), [PAL.b, PAL.y, PAL.g][(t >> 3) % 3]]] };
+  }],
+  ['cooking', t => { const lift = [0, 2, 4, 5, 5, 4, 2, 0, 0, 0, 0, 0][t % 12]; return { arms: 'dd', dy: t % 12 < 2 ? -0.3 : 0,
+    held: [...P(17, 0, ['.wwwwwwww.', 'wwwwwwwwww', '.wwwwwwww.', '..eeeeee..']), ...line(30, 13, 33, 13, PAL.D), ...P(33, 13, ['SSSSSSS', '.SSSSS.'])],
+    front: [...P(34, 12 - lift, [lift > 3 ? 'nnnnn' : 'ooooo']), [36, 9 - (t % 5), PAL.m], [38, 10 - ((t + 2) % 5), PAL.m]] }; }],
+  ['skating', t => { const k = t % 48, ollie = k > 40 ? -3 * Math.sin(((k - 40) / 8) * Math.PI) : 0; return { dx: 8 * Math.sin(t / 10), dy: -2 + ollie, arms: ollie ? 'uu' : 'dd',
+    held: [...P(14, 22, ['SSSSSSSSSSSSSSSS']), [16, 23, PAL.e], [17, 23, PAL.e], [26, 23, PAL.e], [27, 23, PAL.e]], back: [[3 + ((t * 3) % 38), 21, PAL.m], [1 + ((t * 3 + 17) % 40), 19, PAL.m]] }; }],
+  ['floating', t => ({ dy: -1.2 + 0.7 * Math.sin(t / 5), dx: 1.2 * Math.sin(t / 7), arms: 'ud',
+    held: [...P(4, 2, ['.rrr.', 'rwrrr', 'rrrrr', 'rrrrr', '.rrr.', '..R..']), ...line(6, 8, 13, 11, PAL.a)],
+    back: [...P(40 - ((t >> 2) % 52), 4, ['.mmm.', 'mmmmm']), ...P(52 - ((t >> 2) % 60), 15, ['.mmmm.', 'mmmmmm'])] })],
+  ['mining', t => { const hit = t % 6 < 2, n = (t / 12 | 0) % 6; return { arms: hit ? 'dd' : 'du', dx: hit ? 0.4 : 0,
+    held: hit ? [...line(30, 12, 35, 12, PAL.n), [35, 10, PAL.s], [36, 11, PAL.s], [36, 12, PAL.s], [36, 13, PAL.s], [35, 14, PAL.s]] : [...line(30, 11, 33, 5, PAL.n), ...P(31, 3, ['.sss.', 's...s'])],
+    back: [...P(33, 14, ROCK), ...Array.from({ length: n }, (_, i) => [3 + 2 * (i % 3), 21 - (i / 3 | 0), PAL.y]), ...Array.from({ length: n }, (_, i) => [4 + 2 * (i % 3), 21 - (i / 3 | 0), PAL.q])],
+    front: hit ? [[34, 11, PAL.Y], [38, 12, PAL.Y], [37, 9, PAL.y]] : [] }; }],
+  ['juggling', t => ({ arms: (t >> 1) % 2 ? 'ud' : 'du', front: [0, 1, 2].flatMap(i => { const a = t / 3 + i * 2.094; return P(Math.round(20 + 12 * Math.cos(a)), Math.round(5 + 4.5 * Math.sin(a)), MINI); }) })],
+  ['dancing', t => { const k = (t >> 1) % 4, tiles = []; for (let x = 6; x < 38; x++) tiles.push([x, 21, ['#ff5d5d', '#ffcf40', '#4fb0ff', '#9d8cff'][((x >> 2) + (t >> 2)) % 4]]);
+    return { arms: ['ud', 'uu', 'du', 'dd'][k], dx: [-1.5, 0, 1.5, 0][k], dy: k % 2 ? -1 : 0, back: [...tiles, ...P(5, 6 - tri(t >> 1, 3), NOTE, { x: PAL.v }), ...P(36, 9 - tri((t >> 1) + 2, 3), NOTE, { x: PAL.p })] }; }, ['moon', 'happy', 'calm']],
+  ['stargazing', t => { const k = t % 40; return { arms: 'dd', back: [...twinkle([[3, 3], [9, 8], [40, 2], [41, 11], [6, 15]], t >> 2, PAL.Y), ...(k < 8 ? [[6 + 3 * k, 1 + k, WHITE], [5 + 3 * k, 1 + k, PAL.a], [3 + 3 * k, k, PAL.m]] : []),
+    ...line(33, 13, 31, 21, PAL.D), ...line(33, 13, 36, 21, PAL.D), ...line(31, 12, 37, 6, PAL.S), ...line(31, 13, 37, 7, PAL.s), [38, 5, PAL.c], [38, 6, PAL.c]] }; }],
+  ['strumming', t => ({ arms: t % 4 < 2 ? 'ud' : 'uu', dy: (t >> 2) % 2 ? -0.4 : 0, held: [...line(21, 14, 12, 10, PAL.N), [11, 9, PAL.s], [12, 9, PAL.s], ...P(21, 13, ['.nnnn.', 'nnkknn', 'nnkknn', '.nnnn.'])],
+    back: [...P(33 + ((t >> 2) % 3), 9 - ((t >> 1) % 8), NOTE, { x: PAL.y }), ...P(37, 12 - (((t >> 1) + 4) % 8), NOTE, { x: PAL.c })] })],
+  ['kicking', t => { const out = tri(t, 8); return { arms: 'dd', dx: out < 2 ? 1 : 0, back: [...line(43, 11, 43, 21, PAL.e), ...line(40, 11, 43, 11, PAL.e)],
+    front: P(31 + out, 18 - Math.round(4 * Math.sin(((t % 8) / 8) * Math.PI)), ['.ww.', 'wkww', 'wwkw', '.ww.']) }; }],
+  ['flying', t => ({ arms: 'uu', dy: -1.5 + 0.5 * Math.sin(t / 4), dx: 1.5 * Math.sin(t / 9),
+    held: [18, 23].flatMap(x => P(x, 22, t % 2 ? ['ooo', 'oyo', '.y.'] : ['oyo', '.o.', '...'])),
+    back: [3, 8, 11, 34, 38, 42].flatMap((x, i) => { const y = (t * 2 + i * 7) % 24; return [[x, y, PAL.m], [x, y - 1, PAL.m]]; }) }), ['moon', 'happy']],
+  ['soaked', t => ({ arms: 'dd', back: [...P(12, 0, ['..sssss...sssssss...', 'ssssssssssssssssssss']), ...line(8, 21, 35, 21, 'rgba(47,127,214,.7)')],
+    front: [13, 16, 19, 22, 25, 28, 31].flatMap((x, i) => { const y = 2 + ((t + i * 5) % 19); return [[x, y, 'rgba(79,176,255,.85)'], [x, y + 1, 'rgba(79,176,255,.85)']]; }) }), ['worried', 'wrecked']],
+  ['coding', t => { const n = t % 36, px = [...P(32, 13, MON)]; [8, 5, 7].forEach((len, r) => { for (let i = 0; i < Math.min(len, Math.max(0, n - r * 10)); i++) px.push([33 + i, 14 + 2 * r, PAL.g]); });
+    return { arms: t % 2 ? 'du' : 'dd', back: [...px, ...P(4, 18, ['eeee.', 'eeeee', 'eeee.', 'eeee.']), [5, 16 - ((t >> 2) % 3), PAL.m], [7, 15 - (((t >> 2) + 1) % 3), PAL.m]], front: P(27, 20, ['sssssssss', 'SsSsSsSsS']) }; }],
+  ['meditating', t => { const w = 5 + tri(t >> 1, 4); return { shut: true, arms: 'dd', dy: -1.2 + 0.6 * Math.sin(t / 6),
+    back: [...line(22 - w, 21, 21 + w, 21, 'rgba(157,140,255,.45)'), ...[0, 1, 2, 3, 4, 5].map(i => { const a = t / 10 + (i * Math.PI) / 3; return [Math.round(21.5 + 15 * Math.cos(a)), Math.round(11 + 9 * Math.sin(a)), i % 2 ? PAL.v : PAL.c]; })] }; }, ['calm', 'happy', 'worried']],
+  ['saving', t => { const k = t % 12; return { arms: k < 3 ? 'du' : 'dd', back: P(33, k > 10 ? 15 : 16, PIG), front: k < 11 ? P(Math.round(30 + k * 0.6), Math.round(11 - 4 * Math.sin((k / 11) * Math.PI) + k * 0.35), MINI) : [] }; }],
+  ['skipping', t => { const ph = t % 8, over = ph < 4, rope = []; for (let x = 12; x <= 31; x++) { const s = Math.sin(((x - 12) / 19) * Math.PI); rope.push([x, over ? 12 - Math.round(12 * s) : 13 + Math.round(8.4 * s), PAL.e]); }
+    return { arms: 'dd', dy: ph >= 4 && ph < 7 ? -2 : 0, back: over ? rope : [], front: over ? [] : rope }; }],
+];
+
+// ---- drawing: three layers of single-row rectangles (colours come from the tables above only)
+function rects(px) {
+  const m = new Map();
+  for (const [x, y, c] of px) m.set((Math.round(y) + 50) * 1000 + Math.round(x) + 50, c); // a later pixel replaces an earlier one
+  const keys = [...m.keys()].sort((a, b) => a - b); let out = '';
+  for (let i = 0; i < keys.length;) {
+    const k = keys[i], c = m.get(k); let n = 1; while (i + n < keys.length && keys[i + n] === k + n && m.get(keys[i + n]) === c) n++;
+    out += `<rect x="${(k % 1000) - 50}" y="${Math.floor(k / 1000) - 50}" width="${n}" height="1" fill="${c}"/>`; i += n;
+  }
+  return out;
+}
+const IDLE = ['idle', () => ({})];
+let pet = null, frame = 0, drawn = '', act = IDLE, actAt = 0;
 function drawPet() {
   if (!pet) return;
-  const m = PET[pet.mood];
-  const g = Array.from({ length: ROWS }, () => Array(COLS).fill(''));
-  BODY.forEach((row, y) => { for (let x = 0; x < row.length; x++) if (row[x] !== '.') g[y + OY][x + OX] = INK[row[x]]; });
-  for (const [x, y, c] of [...(m.arms ? m.arms(frame) : ARMS_DOWN), ...m.face(frame)]) g[y + OY][x + OX] = c;
-  for (const [x, y, c] of m.air ? m.air(frame) : []) if (g[y] && g[y][x] === '') g[y][x] = c;
-  let out = '';
-  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS;) {
-    const c = g[y][x]; let n = 1; while (x + n < COLS && g[y][x + n] === c) n++;
-    if (c) out += `<rect x="${x}" y="${y}" width="${n}" height="1" fill="${c}"/>`; // colours come from the tables above only
-    x += n;
-  }
+  const m = PET[pet.mood], f = frame >> 1, a = act[1](frame - actAt, pet.mood);
+  shutEyes = !!a.shut;
+  const mv = m.move ? m.move(frame) : [0, 0];
+  const body = [...BODYPX, ...arms(a.arms || (m.arms ? m.arms(f) : 'dd')), ...m.face(f).map(([x, y, c]) => [x + OX, y + OY, c]), ...(a.held || [])];
+  const out = `<g>${rects([...(m.air ? m.air(f) : []), ...(a.back || [])])}</g><g transform="translate(${(mv[0] + (a.dx || 0)).toFixed(2)} ${(mv[1] + (a.dy || 0)).toFixed(2)})">${rects(body)}</g><g>${rects(a.front || [])}</g>`;
   if (out !== drawn) { $('pet-art').innerHTML = out; drawn = out; }
 }
-setInterval(() => { frame++; if (screen === 'pet') drawPet(); }, 250);
 
-let lineT = 0;
+// ---- which activity, and how the pill arrives: ?act=fishing keeps one activity up
+const ONLY = ACTS.find(a => a[0] === new URLSearchParams(location.search).get('act')) || null;
+const ARRIVE = ['in-drop', 'in-roll', 'in-pop', 'in-rise'], ACT_TICKS = 64, done = new Set();
+let swapT = 0;
+function pickAct() {
+  if (ONLY) return ONLY;
+  const fits = a => !a[2] || a[2].includes(pet.mood);
+  let left = ACTS.filter(a => fits(a) && !done.has(a[0]));
+  if (!left.length) { done.clear(); left = ACTS.filter(a => fits(a) && a !== act); } // every activity is seen before any repeats
+  const a = left[Math.floor(Math.random() * left.length)]; done.add(a[0]); return a;
+}
+function animate(cls) { const art = $('pet-art'); art.setAttribute('class', ''); void art.getBoundingClientRect(); art.setAttribute('class', cls); }
+/** 'in': the pill arrives on a screen that has just opened · 'swap': it spins away and comes back doing something else. */
+function nextAct(how) {
+  if (!pet) return;
+  clearTimeout(swapT);
+  const start = () => { act = pickAct(); actAt = frame; labelPet(); drawPet(); };
+  if (how === 'swap') { animate('swap'); actAt = frame; swapT = setTimeout(start, 260); } else { start(); animate(ARRIVE[Math.floor(Math.random() * ARRIVE.length)]); }
+}
+function labelPet() {
+  if (!pet) return;
+  const m = PET[pet.mood], word = el('span', '', m.word); word.style.color = m.ink;
+  $('pet-mood').replaceChildren(`${pet.name} is `, word, act === IDLE ? '' : ` · ${act[0]}`);
+}
+// The line is typed out; the part still to come is already there, invisible, so the words do not jump about as it grows.
+let typeT = 0;
+function typeLine() {
+  clearInterval(typeT);
+  const text = pet ? pet.line : '', a = $('say-a'), b = $('say-b'); let i = 0;
+  a.textContent = ''; b.textContent = text;
+  typeT = setInterval(() => { i += 2; a.textContent = text.slice(0, i); b.textContent = text.slice(i); if (i >= text.length) clearInterval(typeT); }, 45);
+}
+setInterval(() => {
+  frame++;
+  if (screen !== 'pet' && Date.now() > drawUntil) return;
+  if (screen === 'pet' && frame - actAt >= ACT_TICKS) nextAct('swap');
+  drawPet();
+}, 125);
+
 function paintPet(d) {
   const p = d.pet && PET[d.pet.mood] ? d.pet : null, was = pet;
   if (!p) { pet = null; if (screen === 'pet' && !PIN) show('prices'); return; }
   pet = { mood: p.mood, name: String(p.name || 'Pet'), line: String(p.line || '') };
-  const m = PET[pet.mood], art = $('pet-art'), say = $('say-t');
-  art.setAttribute('class', `m-${pet.mood}`);
-  const mood = $('pet-mood'), word = el('span', '', m.word); word.style.color = m.ink;
-  mood.replaceChildren(`${pet.name} is `, word);
-  if (say.textContent !== pet.line) { // the old line fades out before the new one comes in
-    clearTimeout(lineT); say.style.opacity = say.textContent ? '0' : '1';
-    lineT = setTimeout(() => { say.textContent = pet ? pet.line : ''; say.style.opacity = '1'; }, say.textContent ? 300 : 0);
-  }
   $('pet-strip').replaceChildren(...(d.coins || []).map(c => {
     const ch = c.change24h == null ? NaN : Number(c.change24h), item = el('div'), pct = el('b', ch > 0 ? 'up' : ch < 0 ? 'down' : '', Number.isFinite(ch) ? `${ch > 0 ? '▲' : ch < 0 ? '▼' : ''}${Math.abs(ch).toFixed(1)}%` : '—');
     item.append(el('span', '', String(c.coin)), pct); return item;
   }));
-  drawPet();
-  if (was && was.mood !== pet.mood && !PIN) show('pet'); // a change of mood is worth showing straight away
+  labelPet();
+  if (!was) { if (screen === 'pet') { nextAct('in'); typeLine(); } }
+  else if (was.mood !== pet.mood && screen !== 'pet' && !PIN) show('pet'); // a change of mood is worth showing straight away
+  else if (was.line !== pet.line && screen === 'pet') typeLine();
 }
 
-// ---- screens: prices and the pet take turns; ?screen=prices or ?screen=pet keeps one of them up
+// ---- screens: prices and the pet take turns; ?screen=prices or ?screen=pet keeps one of them up. The pet's screen
+// opens like an iris from the middle of the display and closes the same way.
 const PIN = (v => (v === 'pet' || v === 'prices' ? v : null))(new URLSearchParams(location.search).get('screen'));
-const TURN = { prices: 20000, pet: 12000 };
-let screen = 'prices', turnT = 0;
+const TURN = { prices: 20000, pet: 16000 };
+let screen = 'prices', turnT = 0, drawUntil = 0;
 function show(name) {
+  const was = screen;
   screen = name; stage.classList.toggle('s-pet', name === 'pet'); clearTimeout(turnT);
-  if (name === 'pet') drawPet();
+  if (name === 'pet' && pet) { nextAct('in'); typeLine(); }
+  if (name !== 'pet' && was === 'pet') drawUntil = Date.now() + 900; // keep it moving while the iris closes
   if (!PIN) turnT = setTimeout(() => show(screen === 'prices' && pet ? 'pet' : 'prices'), TURN[name]);
 }
 show(PIN || 'prices');

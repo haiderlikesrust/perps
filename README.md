@@ -58,8 +58,14 @@ A second screen takes turns with the prices: **the market pet**, a pixel pill wh
 −5%) and who says one short line about it. The line is written by `ai.fastModel` through OpenRouter: one request
 every ten minutes, only while a display is on, a fraction of a cent each. It counts towards `ai.dailyBudgetUsd` and
 stops for the day at 80% of it, so it cannot use up what the trading decisions need; without a key, or when a request
-fails, the pet uses its stock lines. Name, timing and the AI switch are in `config.js → display.pet`. Add
-`?screen=prices` or `?screen=pet` to the address to keep one screen up.
+fails, the pet uses its stock lines. Name, timing and the AI switch are in `config.js → display.pet`.
+
+The pet keeps itself busy: every eight seconds it spins away and comes back doing another of 27 things — cleaning,
+swimming, hunting a flying coin, investing, fishing, lifting, sleeping, eating, reading, gaming, gardening, painting,
+cooking, skating, floating on a balloon, mining, juggling, dancing, stargazing, strumming, kicking a ball, flying,
+getting soaked, coding, meditating, saving and skipping — each seen once before any repeats, a few of them only in the
+moods they suit. Its screen opens like an iris, the pill drops, rolls, pops or rises in, and its line is typed out.
+Add `?screen=prices` or `?screen=pet` to the address to keep one screen up, and `&act=fishing` to keep one activity.
 
 That page and `/api/ticker` are the only things served without the password, because CAM cannot sign in. They carry
 public market prices and the pet's line only — nothing about the bot, the account or its trades — and the AI model is
