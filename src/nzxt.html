@@ -10,44 +10,53 @@
      so the CAM preview, the pump itself and a normal browser tab all show the same picture. */
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
   body { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; color: #fff; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
-  #stage { position: absolute; left: 50%; top: 50%; width: 640px; height: 640px; margin: -320px 0 0 -320px; border-radius: 50%; background: #000; overflow: hidden; transform-origin: center; }
+  #stage { position: absolute; left: 50%; top: 50%; width: 640px; height: 640px; margin: -320px 0 0 -320px; border-radius: 50%; overflow: hidden; transform-origin: center;
+    background: radial-gradient(circle at 50% -8%, rgba(126, 96, 255, .26), rgba(60, 90, 220, .07) 42%, rgba(0, 0, 0, 0) 64%), #05060a; }
   #ring { position: absolute; inset: 0; }
-  #ring .arc { transition: stroke .6s, opacity .6s; }
-  .stale #ring .arc { stroke: #3a3d46; }
+  #ring .top { transition: stroke .6s; } .stale #ring .top { stroke: #343744; }
+  #ring .mark { transition: opacity .4s; }
 
-  #clock { position: absolute; top: 54px; left: 0; right: 0; text-align: center; font-size: 58px; font-weight: 600; letter-spacing: -1px; line-height: 1; }
-  #date { position: absolute; top: 122px; left: 0; right: 0; text-align: center; font-size: 20px; color: #9aa0ad; line-height: 1; }
+  #clock { position: absolute; top: 40px; left: 0; right: 0; text-align: center; font-size: 50px; font-weight: 600; letter-spacing: -.8px; line-height: 1; }
+  #date { position: absolute; top: 99px; left: 0; right: 0; text-align: center; font-size: 17px; font-weight: 500; letter-spacing: .3px; color: #9aa0b4; line-height: 1; }
   .stale #date { color: #ff8f8f; }
 
-  #rows { position: absolute; top: 164px; left: 86px; width: 468px; transition: opacity .6s; }
+  #rows { position: absolute; top: 138px; left: 72px; width: 496px; display: grid; gap: 8px; transition: opacity .6s; }
   .stale #rows { opacity: .4; }
-  .row { display: grid; grid-template-columns: 116px 92px 1fr; align-items: center; height: 100px; border-top: 1px solid rgba(255,255,255,.09); }
-  .row:first-child { border-top: 0; }
-  .sym { display: flex; align-items: center; gap: 9px; font-size: 27px; font-weight: 650; letter-spacing: .5px; line-height: 1; }
-  .sym i { width: 11px; height: 11px; border-radius: 50%; flex: none; }
-  .chg { margin-top: 9px; font-size: 19px; font-weight: 550; color: #9aa0ad; line-height: 1; white-space: nowrap; }
-  .chg.up { color: #3fe0a0; } .chg.down { color: #ff7a7a; }
+  .row { position: relative; display: grid; grid-template-columns: 46px 92px 78px 1fr; column-gap: 11px; align-items: center; height: 92px; padding: 0 18px 0 15px; box-sizing: border-box; border-radius: 28px; border: 1px solid rgba(255, 255, 255, .07); overflow: hidden; }
+  .logo { width: 46px; height: 46px; display: block; }
+  .sym { font-size: 25px; font-weight: 680; letter-spacing: .4px; line-height: 1; }
+  .chg { display: inline-block; margin-top: 8px; padding: 4px 8px 5px; border-radius: 9px; font-size: 15.5px; font-weight: 650; line-height: 1; white-space: nowrap; color: #b5bacb; background: rgba(255, 255, 255, .08); }
+  .chg.up { color: #48e6a8; background: rgba(46, 204, 138, .17); } .chg.down { color: #ff8585; background: rgba(255, 92, 92, .17); }
   .spark { display: block; overflow: visible; }
-  .px { text-align: right; font-size: 54px; font-weight: 620; letter-spacing: -1.2px; line-height: 1; white-space: nowrap; transition: color 1.2s; }
-  .px .cur { font-size: 28px; font-weight: 500; color: #8b90a0; margin-right: 3px; vertical-align: 11px; letter-spacing: 0; }
-  .px .dec { font-size: 28px; font-weight: 550; color: #c3c7d2; letter-spacing: 0; }
+  .px { text-align: right; font-size: 48px; font-weight: 640; letter-spacing: -1.1px; line-height: 1; white-space: nowrap; transition: color 1.2s; }
+  .px .cur { font-size: 24px; font-weight: 500; color: #858aa0; margin-right: 3px; vertical-align: 11px; letter-spacing: 0; }
+  .px .dec { font-size: 25px; font-weight: 560; color: #bfc4d4; letter-spacing: 0; }
   .px.tick-up { color: #7df0c0; transition: none; } .px.tick-down { color: #ffa3a3; transition: none; }
 
-  #foot { position: absolute; top: 478px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 13px; }
-  #pc { display: flex; gap: 30px; } #pc[hidden], #fg[hidden] { display: none; }
-  .stat { display: flex; align-items: baseline; gap: 7px; line-height: 1; }
-  .stat span { font-size: 14px; font-weight: 600; letter-spacing: 1.2px; color: #8b90a0; text-transform: uppercase; }
-  .stat b { font-size: 27px; font-weight: 600; }
-  #fg { display: flex; align-items: baseline; gap: 9px; line-height: 1; }
-  #fg span { font-size: 14px; font-weight: 600; letter-spacing: 1.2px; color: #8b90a0; text-transform: uppercase; }
-  #fg b { font-size: 23px; font-weight: 600; } #fg em { font-style: normal; font-size: 19px; color: #c3c7d2; }
+  #foot { position: absolute; top: 449px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 15px; }
+  #pc { display: flex; gap: 10px; } #pc[hidden], #fg[hidden] { display: none; }
+  .stat { display: flex; align-items: baseline; gap: 7px; padding: 6px 12px 7px; border-radius: 13px; background: rgba(255, 255, 255, .06); line-height: 1; }
+  .stat span { font-size: 12.5px; font-weight: 650; letter-spacing: 1.1px; color: #8d93a8; text-transform: uppercase; }
+  .stat b { font-size: 22px; font-weight: 620; }
+  #fg { text-align: center; line-height: 1; }
+  #fg .k { font-size: 12px; font-weight: 650; letter-spacing: 1.6px; color: #8d93a8; text-transform: uppercase; }
+  #fg .v { margin-top: 7px; display: flex; align-items: baseline; justify-content: center; gap: 8px; }
+  #fg b { font-size: 34px; font-weight: 650; letter-spacing: -.5px; } #fg em { font-style: normal; font-size: 18px; font-weight: 550; color: #c9cddb; }
 </style>
 </head>
 <body>
 <div id="stage" class="stale">
   <svg id="ring" viewBox="0 0 640 640" aria-hidden="true">
-    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b07cff"/><stop offset="1" stop-color="#4f8dff"/></linearGradient></defs>
-    <circle class="arc" cx="320" cy="320" r="311" fill="none" stroke="url(#g)" stroke-width="5"/>
+    <defs>
+      <linearGradient id="g-top" gradientUnits="userSpaceOnUse" x1="53" y1="0" x2="587" y2="0"><stop offset="0" stop-color="#b07cff"/><stop offset="1" stop-color="#4f8dff"/></linearGradient>
+      <linearGradient id="g-fg" gradientUnits="userSpaceOnUse" x1="84" y1="0" x2="556" y2="0"><stop offset="0" stop-color="#ff5d5d"/><stop offset=".5" stop-color="#ffb648"/><stop offset="1" stop-color="#3fe0a0"/></linearGradient>
+      <linearGradient id="g-sol" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#9945ff"/><stop offset="1" stop-color="#14f195"/></linearGradient>
+    </defs>
+    <!-- the upper 240° is decoration (and goes grey when prices stop arriving); the lower 100° is the Fear & Greed gauge -->
+    <path class="top" d="M53.3,474 A308,308 0 1 1 586.7,474" fill="none" stroke="url(#g-top)" stroke-width="5" stroke-linecap="round"/>
+    <path d="M84.1,518 A308,308 0 0 0 555.9,518" fill="none" stroke="rgba(255,255,255,.10)" stroke-width="8" stroke-linecap="round"/>
+    <path id="fg-arc" d="M84.1,518 A308,308 0 0 0 555.9,518" fill="none" stroke="url(#g-fg)" stroke-width="8" stroke-linecap="round" opacity="0"/>
+    <circle id="fg-mark" class="mark" r="10" fill="#fff" stroke="#05060a" stroke-width="4" opacity="0"/>
   </svg>
   <div id="clock">--:--</div>
   <div id="date">connecting…</div>
@@ -58,35 +67,46 @@
       <div class="stat"><span>GPU</span><b id="t-gpu">–</b></div>
       <div class="stat"><span>Liquid</span><b id="t-liq">–</b></div>
     </div>
-    <div id="fg" hidden><span>Fear &amp; Greed</span><b id="fg-v"></b><em id="fg-l"></em></div>
+    <div id="fg" hidden><div class="k">Fear &amp; Greed</div><div class="v"><b id="fg-v"></b><em id="fg-l"></em></div></div>
   </div>
 </div>
 
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const COINS = [['SOL', '#b07cff'], ['BTC', '#f7931a'], ['ETH', '#7b95f5']];
 const SVG = 'http://www.w3.org/2000/svg';
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const svg = (tag, attrs = {}) => { const e = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+
+// Coin marks, drawn here so the page needs no image files. [colour for the sparkline and card tint, logo markup on a 48 × 48 grid]
+const COINS = [
+  ['SOL', '#a66bff', '166, 107, 255', '<circle cx="24" cy="24" r="24" fill="#11131b"/><g fill="url(#g-sol)"><path d="M15.4 14.2h20.2l-3.6 4.4H11.8z"/><path d="M11.8 21.8h20.2l3.6 4.4H15.4z"/><path d="M15.4 29.4h20.2l-3.6 4.4H11.8z"/></g>'],
+  ['BTC', '#f7931a', '247, 147, 26', '<circle cx="24" cy="24" r="24" fill="#f7931a"/><text x="24" y="34.5" text-anchor="middle" font-size="30" font-weight="700" fill="#fff" transform="rotate(12 24 24)" font-family="Segoe UI, system-ui, sans-serif">₿</text>'],
+  ['ETH', '#7b95f5', '123, 149, 245', '<circle cx="24" cy="24" r="24" fill="#627eea"/><g fill="#fff"><path d="M24 7.5l-9.6 16L24 29.2z" opacity=".65"/><path d="M24 7.5l9.6 16L24 29.2z"/><path d="M24 32.1l-9.6-5.6L24 40.5z" opacity=".65"/><path d="M24 32.1l9.6-5.6L24 40.5z"/></g>'],
+];
 
 // ---- the stage always fills the window, whatever its size
 const stage = $('stage');
 const fit = () => { stage.style.transform = `scale(${Math.min(innerWidth, innerHeight) / 640})`; };
 addEventListener('resize', fit); fit();
 
-// ---- one row per coin, built once; later updates only change text
+// ---- one card per coin, built once; later updates only change text and the sparkline
 const rows = {};
-for (const [coin, color] of COINS) {
-  const row = el('div', 'row'), left = el('div'), sym = el('div', 'sym'), dot = el('i'), chg = el('div', 'chg', '—');
-  dot.style.background = color; sym.append(dot, coin); left.append(sym, chg);
-  const spark = document.createElementNS(SVG, 'svg'); spark.setAttribute('class', 'spark'); spark.setAttribute('width', '80'); spark.setAttribute('height', '40'); spark.setAttribute('viewBox', '0 0 80 40');
-  const line = document.createElementNS(SVG, 'path'); line.setAttribute('fill', 'none'); line.setAttribute('stroke', color); line.setAttribute('stroke-width', '2.5'); line.setAttribute('stroke-linejoin', 'round'); line.setAttribute('stroke-linecap', 'round');
-  const end = document.createElementNS(SVG, 'circle'); end.setAttribute('r', '3.5'); end.setAttribute('fill', color); end.setAttribute('visibility', 'hidden');
-  spark.append(line, end);
+for (const [coin, color, rgb, mark] of COINS) {
+  const row = el('div', 'row');
+  row.style.background = `linear-gradient(100deg, rgba(${rgb}, .20), rgba(${rgb}, .05) 46%, rgba(255, 255, 255, .035))`;
+  const logo = svg('svg', { class: 'logo', viewBox: '0 0 48 48' }); logo.innerHTML = mark; // static markup from the table above
+  const left = el('div'), sym = el('div', 'sym', coin), chg = el('span', 'chg', '—'); left.append(sym, chg);
+  const spark = svg('svg', { class: 'spark', width: '78', height: '40', viewBox: '0 0 78 40' });
+  const grad = svg('linearGradient', { id: `a-${coin}`, x1: '0', y1: '0', x2: '0', y2: '1' });
+  grad.append(svg('stop', { offset: '0', 'stop-color': color, 'stop-opacity': '.38' }), svg('stop', { offset: '1', 'stop-color': color, 'stop-opacity': '0' }));
+  const area = svg('path', { fill: `url(#a-${coin})` }), line = svg('path', { fill: 'none', stroke: color, 'stroke-width': '2.6', 'stroke-linejoin': 'round', 'stroke-linecap': 'round' });
+  const end = svg('circle', { r: '3.6', fill: '#fff', stroke: color, 'stroke-width': '2', visibility: 'hidden' });
+  spark.append(grad, area, line, end);
   const px = el('div', 'px'), cur = el('span', 'cur', '$'), whole = el('span', '', '—'), dec = el('span', 'dec');
   px.append(cur, whole, dec);
-  row.append(left, spark, px); $('rows').append(row);
-  rows[coin] = { chg, line, end, px, whole, dec, last: null, flash: 0 };
+  row.append(logo, left, spark, px); $('rows').append(row);
+  rows[coin] = { chg, area, line, end, px, whole, dec, last: null, flash: 0 };
 }
 
 function priceParts(p) {
@@ -95,11 +115,22 @@ function priceParts(p) {
   return [p.toPrecision(4), ''];
 }
 function drawSpark(r, v) {
-  if (!Array.isArray(v) || v.length < 2) { r.line.setAttribute('d', ''); r.end.setAttribute('visibility', 'hidden'); return; }
-  const n = v.map(Number).filter(Number.isFinite), lo = Math.min(...n), hi = Math.max(...n), sp = hi - lo || 1;
-  const x = i => 3 + (i / (n.length - 1)) * 74, y = val => 36 - ((val - lo) / sp) * 32;
-  r.line.setAttribute('d', n.map((val, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(val).toFixed(1)}`).join(''));
+  const n = Array.isArray(v) ? v.map(Number).filter(Number.isFinite) : [];
+  if (n.length < 2) { r.line.setAttribute('d', ''); r.area.setAttribute('d', ''); r.end.setAttribute('visibility', 'hidden'); return; }
+  const lo = Math.min(...n), hi = Math.max(...n), sp = hi - lo || 1;
+  const x = i => 2 + (i / (n.length - 1)) * 72, y = val => 33 - ((val - lo) / sp) * 28;
+  const d = n.map((val, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(val).toFixed(1)}`).join('');
+  r.line.setAttribute('d', d); r.area.setAttribute('d', `${d}L74,40L2,40Z`);
   r.end.setAttribute('cx', x(n.length - 1).toFixed(1)); r.end.setAttribute('cy', y(n[n.length - 1]).toFixed(1)); r.end.setAttribute('visibility', 'visible');
+}
+/** Fear & Greed on the lower arc of the ring: 0 at the left end (140°), 100 at the right end (40°). */
+function drawGauge(f) {
+  const v = f ? Math.max(0, Math.min(100, Number(f.value))) : NaN, ok = Number.isFinite(v);
+  $('fg').hidden = !ok; $('fg-arc').setAttribute('opacity', ok ? '.95' : '0'); $('fg-mark').setAttribute('opacity', ok ? '1' : '0');
+  if (!ok) return;
+  const a = ((140 - v) * Math.PI) / 180;
+  $('fg-mark').setAttribute('cx', (320 + 308 * Math.cos(a)).toFixed(1)); $('fg-mark').setAttribute('cy', (320 + 308 * Math.sin(a)).toFixed(1));
+  $('fg-v').textContent = String(Math.round(v)); $('fg-l').textContent = f.label || '';
 }
 function paint(d) {
   for (const c of d.coins || []) {
@@ -118,9 +149,7 @@ function paint(d) {
     r.chg.textContent = Number.isFinite(ch) ? `${ch > 0 ? '▲' : ch < 0 ? '▼' : '•'} ${Math.abs(ch).toFixed(2)}%` : '—';
     drawSpark(r, c.spark);
   }
-  const f = d.fearGreed;
-  $('fg').hidden = !f;
-  if (f) { $('fg-v').textContent = String(f.value); $('fg-l').textContent = f.label || ''; }
+  drawGauge(d.fearGreed);
 }
 
 // ---- prices: asked for every 3 seconds; the ring greys out when the answers stop coming
@@ -139,7 +168,7 @@ poll();
 function clock() {
   const now = new Date(), stale = Date.now() - okAt > 20000;
   $('clock').textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  $('date').textContent = stale ? (okAt ? 'no connection' : 'connecting…') : now.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+  $('date').textContent = stale ? (okAt ? 'no connection' : 'connecting…') : now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' });
   stage.classList.toggle('stale', stale);
 }
 setInterval(clock, 1000); clock();
