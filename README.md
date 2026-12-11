@@ -46,6 +46,16 @@ The web UI shows everything the bot is doing, live:
 It always requires the password in `DASHBOARD_PASSWORD`; without one it stays locked. Wrong guesses are rate-limited.
 By default it listens on this computer only (`127.0.0.1`).
 
+## Price display for an NZXT Kraken LCD
+
+`/nzxt` is a round 640 × 640 page for the screen on an NZXT Kraken Elite: SOL, BTC and ETH with their 24-hour change
+and a one-day sparkline, the time and date, the crypto Fear & Greed index, and the PC's CPU, GPU and liquid
+temperatures (those come from NZXT CAM itself). In NZXT CAM: **Lighting → LCD Display → Web Integration**, and paste
+the address, for example `https://your-domain/nzxt`.
+
+That page and `/api/ticker` are the only things served without the password, because CAM cannot sign in. They carry
+public market prices only — nothing about the bot, the account or its trades.
+
 ## Running on a server (Docker / Dokploy)
 
 The repository has a `Dockerfile`. On Dokploy: create an Application from this repository, build type **Dockerfile**, then
@@ -237,6 +247,7 @@ src/engine.js        orchestration: signals → AI → risk → orders
 src/strategies/      genome DSL, seeds, backtester, strategy pool, strategy lab (lab.js)
 src/ai/              OpenRouter client, prompts, evolver, study.js (why each trade won or lost)
 src/news.js          real-time news sources
+src/ticker.js        public prices for the NZXT LCD page (src/nzxt.html)
 src/calendar.js      scheduled economic releases (Forex Factory) and the entry hold around them
 src/wallets.js       leaderboard scan + account tracking
 src/exchange/        paper simulator and live Hyperliquid execution

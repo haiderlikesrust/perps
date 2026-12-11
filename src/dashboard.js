@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { ROOT, DATA_DIR, log, utcDay } from './util.js';
 import { describe, updateSettings } from './settings.js';
+import { Ticker } from './ticker.js';
 
 const COOKIE = 'perpy_session';
 const SESSION_MS = 7 * 24 * 3600e3;
@@ -26,10 +27,12 @@ const isPrivate = ip => /^(::1|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|f
  * Binds to 127.0.0.1 unless DASHBOARD_HOST says otherwise (the Docker image sets 0.0.0.0).
  * Without DASHBOARD_PASSWORD nothing is served except a page saying so.
  */
-export function startDashboard(engine, { port, host }) {
+export function startDashboard(engine, { port, host, ticker = new Ticker(engine.market) }) {
   const password = process.env.DASHBOARD_PASSWORD || '';
   const key = password ? signingKey(password) : null;
   const page = name => fs.readFileSync(path.join(ROOT, 'src', name));
+  // The LCD page is shown inside NZXT CAM's own window, so unlike every other page it may be framed.
+  const LCD = { 'x-frame-options': null, 'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'", 'x-robots-tag': 'noindex' };
   const fails = new Map(); // ip -> { n, until }
   const recentFails = [];  // timestamps, all clients
 
@@ -57,6 +60,7 @@ export function startDashboard(engine, { port, host }) {
       'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
       ...(isHttps(req) ? { 'strict-transport-security': 'max-age=15552000' } : {}), ...headers,
     };
+    for (const k of Object.keys(h)) if (h[k] == null) delete h[k];
     if (body !== null && typeof body === 'object' && !Buffer.isBuffer(body)) { body = JSON.stringify(body); h['content-type'] = 'application/json'; }
     const buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body ?? ''));
     if (buf.length > 1400 && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
@@ -114,6 +118,10 @@ export function startDashboard(engine, { port, host }) {
       if (GET && p === '/healthz') return send(req, res, 200, 'ok', { 'content-type': 'text/plain' });
       if (POST && p === '/api/login') return await login(req, res);
       if (POST && p === '/api/logout') return send(req, res, 200, { ok: true }, { 'set-cookie': cookie(req, 'x', 0) });
+
+      // Public on purpose: market prices for the NZXT Kraken LCD. Nothing about the bot or the account is in either.
+      if (GET && p === '/nzxt') return send(req, res, 200, page('nzxt.html'), { ...LCD, 'content-type': 'text/html; charset=utf-8' });
+      if (GET && p === '/api/ticker') return send(req, res, 200, ticker.view(), { 'x-robots-tag': 'noindex' });
 
       const ok = authed(req);
       if (GET && p === '/login') {

@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Crypto ticker</title>
+<style>
+  /* A 640 × 640 round LCD (NZXT Kraken Elite). Everything is laid out on a fixed 640 px stage and scaled to the window,
+     so the CAM preview, the pump itself and a normal browser tab all show the same picture. */
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; color: #fff; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+  #stage { position: absolute; left: 50%; top: 50%; width: 640px; height: 640px; margin: -320px 0 0 -320px; border-radius: 50%; background: #000; overflow: hidden; transform-origin: center; }
+  #ring { position: absolute; inset: 0; }
+  #ring .arc { transition: stroke .6s, opacity .6s; }
+  .stale #ring .arc { stroke: #3a3d46; }
+
+  #clock { position: absolute; top: 54px; left: 0; right: 0; text-align: center; font-size: 58px; font-weight: 600; letter-spacing: -1px; line-height: 1; }
+  #date { position: absolute; top: 122px; left: 0; right: 0; text-align: center; font-size: 20px; color: #9aa0ad; line-height: 1; }
+  .stale #date { color: #ff8f8f; }
+
+  #rows { position: absolute; top: 164px; left: 86px; width: 468px; transition: opacity .6s; }
+  .stale #rows { opacity: .4; }
+  .row { display: grid; grid-template-columns: 116px 92px 1fr; align-items: center; height: 100px; border-top: 1px solid rgba(255,255,255,.09); }
+  .row:first-child { border-top: 0; }
+  .sym { display: flex; align-items: center; gap: 9px; font-size: 27px; font-weight: 650; letter-spacing: .5px; line-height: 1; }
+  .sym i { width: 11px; height: 11px; border-radius: 50%; flex: none; }
+  .chg { margin-top: 9px; font-size: 19px; font-weight: 550; color: #9aa0ad; line-height: 1; white-space: nowrap; }
+  .chg.up { color: #3fe0a0; } .chg.down { color: #ff7a7a; }
+  .spark { display: block; overflow: visible; }
+  .px { text-align: right; font-size: 54px; font-weight: 620; letter-spacing: -1.2px; line-height: 1; white-space: nowrap; transition: color 1.2s; }
+  .px .cur { font-size: 28px; font-weight: 500; color: #8b90a0; margin-right: 3px; vertical-align: 11px; letter-spacing: 0; }
+  .px .dec { font-size: 28px; font-weight: 550; color: #c3c7d2; letter-spacing: 0; }
+  .px.tick-up { color: #7df0c0; transition: none; } .px.tick-down { color: #ffa3a3; transition: none; }
+
+  #foot { position: absolute; top: 478px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 13px; }
+  #pc { display: flex; gap: 30px; } #pc[hidden], #fg[hidden] { display: none; }
+  .stat { display: flex; align-items: baseline; gap: 7px; line-height: 1; }
+  .stat span { font-size: 14px; font-weight: 600; letter-spacing: 1.2px; color: #8b90a0; text-transform: uppercase; }
+  .stat b { font-size: 27px; font-weight: 600; }
+  #fg { display: flex; align-items: baseline; gap: 9px; line-height: 1; }
+  #fg span { font-size: 14px; font-weight: 600; letter-spacing: 1.2px; color: #8b90a0; text-transform: uppercase; }
+  #fg b { font-size: 23px; font-weight: 600; } #fg em { font-style: normal; font-size: 19px; color: #c3c7d2; }
+</style>
+</head>
+<body>
+<div id="stage" class="stale">
+  <svg id="ring" viewBox="0 0 640 640" aria-hidden="true">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#b07cff"/><stop offset="1" stop-color="#4f8dff"/></linearGradient></defs>
+    <circle class="arc" cx="320" cy="320" r="311" fill="none" stroke="url(#g)" stroke-width="5"/>
+  </svg>
+  <div id="clock">--:--</div>
+  <div id="date">connecting…</div>
+  <div id="rows"></div>
+  <div id="foot">
+    <div id="pc" hidden>
+      <div class="stat"><span>CPU</span><b id="t-cpu">–</b></div>
+      <div class="stat"><span>GPU</span><b id="t-gpu">–</b></div>
+      <div class="stat"><span>Liquid</span><b id="t-liq">–</b></div>
+    </div>
+    <div id="fg" hidden><span>Fear &amp; Greed</span><b id="fg-v"></b><em id="fg-l"></em></div>
+  </div>
+</div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const COINS = [['SOL', '#b07cff'], ['BTC', '#f7931a'], ['ETH', '#7b95f5']];
+const SVG = 'http://www.w3.org/2000/svg';
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+// ---- the stage always fills the window, whatever its size
+const stage = $('stage');
+const fit = () => { stage.style.transform = `scale(${Math.min(innerWidth, innerHeight) / 640})`; };
+addEventListener('resize', fit); fit();
+
+// ---- one row per coin, built once; later updates only change text
+const rows = {};
+for (const [coin, color] of COINS) {
+  const row = el('div', 'row'), left = el('div'), sym = el('div', 'sym'), dot = el('i'), chg = el('div', 'chg', '—');
+  dot.style.background = color; sym.append(dot, coin); left.append(sym, chg);
+  const spark = document.createElementNS(SVG, 'svg'); spark.setAttribute('class', 'spark'); spark.setAttribute('width', '80'); spark.setAttribute('height', '40'); spark.setAttribute('viewBox', '0 0 80 40');
+  const line = document.createElementNS(SVG, 'path'); line.setAttribute('fill', 'none'); line.setAttribute('stroke', color); line.setAttribute('stroke-width', '2.5'); line.setAttribute('stroke-linejoin', 'round'); line.setAttribute('stroke-linecap', 'round');
+  const end = document.createElementNS(SVG, 'circle'); end.setAttribute('r', '3.5'); end.setAttribute('fill', color); end.setAttribute('visibility', 'hidden');
+  spark.append(line, end);
+  const px = el('div', 'px'), cur = el('span', 'cur', '$'), whole = el('span', '', '—'), dec = el('span', 'dec');
+  px.append(cur, whole, dec);
+  row.append(left, spark, px); $('rows').append(row);
+  rows[coin] = { chg, line, end, px, whole, dec, last: null, flash: 0 };
+}
+
+function priceParts(p) {
+  if (p >= 10000) return [Math.round(p).toLocaleString('en-US'), ''];
+  if (p >= 1) { const [a, b] = p.toFixed(2).split('.'); return [Number(a).toLocaleString('en-US'), '.' + b]; }
+  return [p.toPrecision(4), ''];
+}
+function drawSpark(r, v) {
+  if (!Array.isArray(v) || v.length < 2) { r.line.setAttribute('d', ''); r.end.setAttribute('visibility', 'hidden'); return; }
+  const n = v.map(Number).filter(Number.isFinite), lo = Math.min(...n), hi = Math.max(...n), sp = hi - lo || 1;
+  const x = i => 3 + (i / (n.length - 1)) * 74, y = val => 36 - ((val - lo) / sp) * 32;
+  r.line.setAttribute('d', n.map((val, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(val).toFixed(1)}`).join(''));
+  r.end.setAttribute('cx', x(n.length - 1).toFixed(1)); r.end.setAttribute('cy', y(n[n.length - 1]).toFixed(1)); r.end.setAttribute('visibility', 'visible');
+}
+function paint(d) {
+  for (const c of d.coins || []) {
+    const r = rows[c.coin]; if (!r) continue;
+    const p = Number(c.price);
+    if (Number.isFinite(p) && p > 0) {
+      const [w, dec] = priceParts(p); r.whole.textContent = w; r.dec.textContent = dec;
+      if (r.last != null && p !== r.last) { // a brief tint on every move, so a glance shows which way it just went
+        r.px.classList.remove('tick-up', 'tick-down'); r.px.classList.add(p > r.last ? 'tick-up' : 'tick-down');
+        clearTimeout(r.flash); r.flash = setTimeout(() => r.px.classList.remove('tick-up', 'tick-down'), 350);
+      }
+      r.last = p;
+    }
+    const ch = c.change24h == null ? NaN : Number(c.change24h);
+    r.chg.className = 'chg' + (ch > 0 ? ' up' : ch < 0 ? ' down' : '');
+    r.chg.textContent = Number.isFinite(ch) ? `${ch > 0 ? '▲' : ch < 0 ? '▼' : '•'} ${Math.abs(ch).toFixed(2)}%` : '—';
+    drawSpark(r, c.spark);
+  }
+  const f = d.fearGreed;
+  $('fg').hidden = !f;
+  if (f) { $('fg-v').textContent = String(f.value); $('fg-l').textContent = f.label || ''; }
+}
+
+// ---- prices: asked for every 3 seconds; the ring greys out when the answers stop coming
+let okAt = 0;
+async function poll() {
+  try {
+    const r = await fetch('/api/ticker', { cache: 'no-store' });
+    if (!r.ok) throw new Error('bad status');
+    paint(await r.json()); okAt = Date.now();
+  } catch { /* shown as stale by the clock below */ }
+  setTimeout(poll, 3000);
+}
+poll();
+
+// ---- clock, date and the stale check
+function clock() {
+  const now = new Date(), stale = Date.now() - okAt > 20000;
+  $('clock').textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  $('date').textContent = stale ? (okAt ? 'no connection' : 'connecting…') : now.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+  stage.classList.toggle('stale', stale);
+}
+setInterval(clock, 1000); clock();
+
+// ---- PC temperatures: NZXT CAM calls this about once a second when the page runs on the Kraken
+const temp = v => (Number.isFinite(Number(v)) && Number(v) > 0 ? `${Math.round(Number(v))}°` : '–');
+const hottest = list => (Array.isArray(list) ? list.map(x => Number(x && x.temperature)).filter(Number.isFinite).sort((a, b) => b - a)[0] : undefined);
+window.nzxt = window.nzxt || {}; window.nzxt.v1 = window.nzxt.v1 || {};
+window.nzxt.v1.onMonitoringDataUpdate = data => {
+  try {
+    $('t-cpu').textContent = temp(hottest(data.cpus)); $('t-gpu').textContent = temp(hottest(data.gpus)); $('t-liq').textContent = temp(data.kraken && data.kraken.liquidTemperature);
+    $('pc').hidden = false;
+  } catch { /* an unexpected shape: keep showing prices */ }
+};
+</script>
+</body>
+</html>

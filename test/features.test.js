@@ -632,3 +632,40 @@ test('engine: a closed trade gets a post-mortem; whales and news must be proven 
   assert.ok(eng.state.meta.X.stopPct >= cfg.risk.minStopPct);
   eng.journal.db.close();
 });
+
+test('nzxt display: the price page and its ticker are public, carry market prices only, and the dashboard stays locked', async () => {
+  const { startDashboard } = await import('../src/dashboard.js');
+  const { Ticker } = await import('../src/ticker.js');
+  const T0 = Date.now() - 300 * 300e3;
+  const bars = Array.from({ length: 300 }, (_, i) => ({ t: T0 + i * 300e3, o: 100 + i, h: 101 + i, l: 99 + i, c: 100.5 + i }));
+  const market = { price: c => ({ SOL: 150.123456, BTC: 104250.4, ETH: 3412.55 }[c] ?? 0), assets: new Map([['SOL', { prevDayPx: 140 }], ['BTC', { prevDayPx: 105000 }]]), candles: new Map([['SOL:5m', bars]]) };
+  let asked = 0;
+  const ticker = new Ticker(market, async () => { asked++; return { data: [{ value: '34', value_classification: 'Fear<script>' }] }; });
+  const v = ticker.view(1e12);
+  assert.deepEqual(v.coins.map(c => c.coin), ['SOL', 'BTC', 'ETH']);
+  assert.deepEqual([v.coins[0].price, v.coins[0].change24h, v.coins[1].change24h, v.coins[2].change24h], [150.123, 7.23, -0.71, null]);
+  assert.equal(v.coins[0].spark.length, 49, 'one point every half hour for a day, plus the live price');
+  assert.equal(v.coins[0].spark.at(-1), 150.123);
+  assert.deepEqual(v.coins[1].spark, [], 'a coin without history still has a price');
+  assert.equal(ticker.view(1e12 + 500), v, 'rebuilt at most once a second');
+  await new Promise(r => setTimeout(r, 5));
+  assert.deepEqual(ticker.view(Date.now()).fearGreed, { value: 34, label: 'Fearscript' });
+  ticker.view(Date.now() + 5000);
+  assert.equal(asked, 1, 'the index is read once an hour, not on every request');
+
+  const server = startDashboard({ market, snapshot: () => ({ secret: 'account data' }) }, { port: 0, host: '127.0.0.1', ticker });
+  await new Promise(r => server.once('listening', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const page = await fetch(`${base}/nzxt?kraken=1`);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('x-frame-options'), null, 'NZXT CAM shows the page inside its own window');
+    assert.match(await page.text(), /onMonitoringDataUpdate/);
+    const tick = await fetch(`${base}/api/ticker`);
+    assert.equal(tick.status, 200);
+    assert.deepEqual(Object.keys(await tick.json()).sort(), ['coins', 'fearGreed', 't']);
+    assert.equal((await fetch(`${base}/api/state`)).status, 401, 'everything else still needs the password');
+    assert.equal((await fetch(`${base}/`, { redirect: 'manual' })).status, 302);
+    assert.equal((await fetch(`${base}/login`)).headers.get('x-frame-options'), 'DENY');
+  } finally { server.close(); }
+});
