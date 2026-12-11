@@ -25,8 +25,9 @@
   .row { position: relative; display: grid; grid-template-columns: 46px 92px 78px 1fr; column-gap: 11px; align-items: center; height: 92px; padding: 0 18px 0 15px; box-sizing: border-box; border-radius: 28px; border: 1px solid rgba(255, 255, 255, .07); overflow: hidden; }
   .logo { width: 46px; height: 46px; display: block; }
   .sym { font-size: 25px; font-weight: 680; letter-spacing: .4px; line-height: 1; }
-  .chg { display: inline-block; margin-top: 8px; padding: 4px 8px 5px; border-radius: 9px; font-size: 15.5px; font-weight: 650; line-height: 1; white-space: nowrap; color: #b5bacb; background: rgba(255, 255, 255, .08); }
-  .chg.up { color: #48e6a8; background: rgba(46, 204, 138, .17); } .chg.down { color: #ff8585; background: rgba(255, 92, 92, .17); }
+  .chg { display: flex; align-items: center; gap: 5px; margin-top: 9px; font-size: 18px; font-weight: 600; line-height: 1; white-space: nowrap; color: #9aa0b4; }
+  .chg i { font-style: normal; font-size: 11px; }
+  .chg.up { color: #48e6a8; } .chg.down { color: #ff7d7d; }
   .spark { display: block; overflow: visible; }
   .px { text-align: right; font-size: 48px; font-weight: 640; letter-spacing: -1.1px; line-height: 1; white-space: nowrap; transition: color 1.2s; }
   .px .cur { font-size: 24px; font-weight: 500; color: #858aa0; margin-right: 3px; vertical-align: 11px; letter-spacing: 0; }
@@ -96,7 +97,7 @@ for (const [coin, color, rgb, mark] of COINS) {
   const row = el('div', 'row');
   row.style.background = `linear-gradient(100deg, rgba(${rgb}, .20), rgba(${rgb}, .05) 46%, rgba(255, 255, 255, .035))`;
   const logo = svg('svg', { class: 'logo', viewBox: '0 0 48 48' }); logo.innerHTML = mark; // static markup from the table above
-  const left = el('div'), sym = el('div', 'sym', coin), chg = el('span', 'chg', '—'); left.append(sym, chg);
+  const left = el('div'), sym = el('div', 'sym', coin), chg = el('div', 'chg'), arrow = el('i'), pct = el('span', '', '—'); chg.append(arrow, pct); left.append(sym, chg);
   const spark = svg('svg', { class: 'spark', width: '78', height: '40', viewBox: '0 0 78 40' });
   const grad = svg('linearGradient', { id: `a-${coin}`, x1: '0', y1: '0', x2: '0', y2: '1' });
   grad.append(svg('stop', { offset: '0', 'stop-color': color, 'stop-opacity': '.38' }), svg('stop', { offset: '1', 'stop-color': color, 'stop-opacity': '0' }));
@@ -106,7 +107,7 @@ for (const [coin, color, rgb, mark] of COINS) {
   const px = el('div', 'px'), cur = el('span', 'cur', '$'), whole = el('span', '', '—'), dec = el('span', 'dec');
   px.append(cur, whole, dec);
   row.append(logo, left, spark, px); $('rows').append(row);
-  rows[coin] = { chg, area, line, end, px, whole, dec, last: null, flash: 0 };
+  rows[coin] = { chg, arrow, pct, area, line, end, px, whole, dec, last: null, flash: 0 };
 }
 
 function priceParts(p) {
@@ -146,7 +147,8 @@ function paint(d) {
     }
     const ch = c.change24h == null ? NaN : Number(c.change24h);
     r.chg.className = 'chg' + (ch > 0 ? ' up' : ch < 0 ? ' down' : '');
-    r.chg.textContent = Number.isFinite(ch) ? `${ch > 0 ? '▲' : ch < 0 ? '▼' : '•'} ${Math.abs(ch).toFixed(2)}%` : '—';
+    r.arrow.textContent = ch > 0 ? '▲' : ch < 0 ? '▼' : '';
+    r.pct.textContent = Number.isFinite(ch) ? `${Math.abs(ch).toFixed(2)}%` : '—';
     drawSpark(r, c.spark);
   }
   drawGauge(d.fearGreed);
