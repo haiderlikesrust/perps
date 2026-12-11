@@ -6,6 +6,7 @@ import zlib from 'node:zlib';
 import { ROOT, DATA_DIR, log, utcDay } from './util.js';
 import { describe, updateSettings } from './settings.js';
 import { Ticker } from './ticker.js';
+import { Pet } from './pet.js';
 
 const COOKIE = 'perpy_session';
 const SESSION_MS = 7 * 24 * 3600e3;
@@ -27,7 +28,7 @@ const isPrivate = ip => /^(::1|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|f
  * Binds to 127.0.0.1 unless DASHBOARD_HOST says otherwise (the Docker image sets 0.0.0.0).
  * Without DASHBOARD_PASSWORD nothing is served except a page saying so.
  */
-export function startDashboard(engine, { port, host, ticker = new Ticker(engine.market) }) {
+export function startDashboard(engine, { port, host, ticker = new Ticker(engine.market, undefined, new Pet(engine.llm, engine.cfg)) }) {
   const password = process.env.DASHBOARD_PASSWORD || '';
   const key = password ? signingKey(password) : null;
   const page = name => fs.readFileSync(path.join(ROOT, 'src', name));

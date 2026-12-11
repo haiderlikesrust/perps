@@ -53,8 +53,17 @@ and a one-day sparkline, the time and date, the crypto Fear & Greed index, and t
 temperatures (those come from NZXT CAM itself). In NZXT CAM: **Lighting → LCD Display → Web Integration**, and paste
 the address, for example `https://your-domain/nzxt`.
 
+A second screen takes turns with the prices: **the market pet**, a pixel pill whose mood follows the average
+24-hour move of the three coins (over the moon above +5%, happy above +1.5%, calm, worried below −1.5%, wrecked below
+−5%) and who says one short line about it. The line is written by `ai.fastModel` through OpenRouter: one request
+every ten minutes, only while a display is on, a fraction of a cent each. It counts towards `ai.dailyBudgetUsd` and
+stops for the day at 80% of it, so it cannot use up what the trading decisions need; without a key, or when a request
+fails, the pet uses its stock lines. Name, timing and the AI switch are in `config.js → display.pet`. Add
+`?screen=prices` or `?screen=pet` to the address to keep one screen up.
+
 That page and `/api/ticker` are the only things served without the password, because CAM cannot sign in. They carry
-public market prices only — nothing about the bot, the account or its trades.
+public market prices and the pet's line only — nothing about the bot, the account or its trades — and the AI model is
+given those same market numbers and nothing a visitor sends.
 
 ## Running on a server (Docker / Dokploy)
 
@@ -248,6 +257,7 @@ src/strategies/      genome DSL, seeds, backtester, strategy pool, strategy lab 
 src/ai/              OpenRouter client, prompts, evolver, study.js (why each trade won or lost)
 src/news.js          real-time news sources
 src/ticker.js        public prices for the NZXT LCD page (src/nzxt.html)
+src/pet.js           the LCD page's market pet: mood from the day's move, one AI-written line
 src/calendar.js      scheduled economic releases (Forex Factory) and the entry hold around them
 src/wallets.js       leaderboard scan + account tracking
 src/exchange/        paper simulator and live Hyperliquid execution

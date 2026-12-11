@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Crypto ticker</title>
 <style>
-  /* A 640 × 640 round LCD (NZXT Kraken Elite). Everything is laid out on a fixed 640 px stage and scaled to the window,
+  /* A 640 × 640 round LCD (NZXT Kraken Elite): a prices screen and a market-pet screen that take turns. Everything is laid out on a fixed 640 px stage and scaled to the window,
      so the CAM preview, the pump itself and a normal browser tab all show the same picture. */
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
   body { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; color: #fff; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
@@ -36,7 +36,7 @@
   .px .dec { font-size: 31px; font-weight: 600; color: #c6cad8; letter-spacing: 0; }
   .px.tick-up { color: #7df0c0; transition: none; } .px.tick-down { color: #ffa3a3; transition: none; }
 
-  #foot { position: absolute; top: 461px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  #foot { position: absolute; top: 461px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; transition: opacity .5s; }
   #pc { display: flex; gap: 24px; } #pc[hidden], #fg[hidden] { display: none; }
   .stat { display: flex; align-items: baseline; gap: 7px; line-height: 1; }
   .stat span { font-size: 15px; font-weight: 700; letter-spacing: 1px; color: #979db2; text-transform: uppercase; }
@@ -45,6 +45,22 @@
   #fg .k { font-size: 14px; font-weight: 700; letter-spacing: 1.6px; color: #979db2; text-transform: uppercase; }
   #fg .v { margin-top: 6px; display: flex; align-items: baseline; justify-content: center; gap: 9px; }
   #fg b { font-size: 40px; font-weight: 680; letter-spacing: -.5px; } #fg em { font-style: normal; font-size: 23px; font-weight: 600; color: #d0d4e0; }
+
+  /* The second screen: the market pet. The two screens share the ring and the clock and fade into each other. */
+  #pet { position: absolute; inset: 0; opacity: 0; transition: opacity .5s; }
+  .s-pet #pet { opacity: 1; } .s-pet #rows, .s-pet #foot { opacity: 0; } .stale.s-pet #pet { opacity: .4; }
+  #say { position: absolute; top: 124px; left: 98px; width: 444px; height: 98px; display: flex; align-items: flex-end; justify-content: center; text-align: center; font-size: 28px; font-weight: 600; line-height: 1.15; color: #eef0f7; }
+  #say span { transition: opacity .3s; }
+  #pet-art { position: absolute; left: 188px; top: 227px; width: 264px; height: 220px; display: block; }
+  #pet-art.m-moon { animation: hop .5s steps(1) infinite; } #pet-art.m-happy { animation: bob 1s steps(1) infinite; }
+  #pet-art.m-calm { animation: breathe 2.4s steps(1) infinite; } #pet-art.m-worried { animation: shiver .18s steps(1) infinite; }
+  @keyframes hop { 0% { transform: translateY(0); } 50% { transform: translateY(-16px); } }
+  @keyframes bob { 0% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+  @keyframes breathe { 0% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+  @keyframes shiver { 0% { transform: translateX(-2px); } 50% { transform: translateX(2px); } }
+  #pet-mood { position: absolute; top: 457px; left: 0; right: 0; text-align: center; font-size: 26px; font-weight: 650; line-height: 1; color: #d6d9e4; }
+  #pet-strip { position: absolute; top: 496px; left: 0; right: 0; display: flex; justify-content: center; gap: 20px; font-size: 22px; font-weight: 650; line-height: 1; white-space: nowrap; }
+  #pet-strip span { color: #a4aabd; } #pet-strip b { font-weight: 650; margin-left: 6px; color: #a4aabd; } #pet-strip b.up { color: #48e6a8; } #pet-strip b.down { color: #ff7d7d; }
 </style>
 </head>
 <body>
@@ -64,6 +80,12 @@
   <div id="clock">--:--</div>
   <div id="date">connecting…</div>
   <div id="rows"></div>
+  <div id="pet">
+    <div id="say"><span id="say-t"></span></div>
+    <svg id="pet-art" viewBox="0 0 24 20" shape-rendering="crispEdges" aria-hidden="true"></svg>
+    <div id="pet-mood"></div>
+    <div id="pet-strip"></div>
+  </div>
   <div id="foot">
     <div id="pc" hidden>
       <div class="stat"><span>CPU</span><b id="t-cpu">–</b></div>
@@ -152,7 +174,89 @@ function paint(d) {
     drawSpark(r, c.spark);
   }
   drawGauge(d.fearGreed);
+  paintPet(d);
 }
+
+// ---- the market pet: its mood follows the day's move in the three coins, and the line it says comes from the server
+// (written by an AI model, with stock lines when that is unavailable). Drawn pixel by pixel on a 24 × 20 grid.
+const K = '#0b0c12', WHITE = '#ffffff', PINK = '#ff8fa3', TEAR = '#4fb0ff';
+// A pill: cream above the seam, green below, with stub arms and feet. o/O outlines, w cream, W its highlight, c its shade,
+// g green, d its shade.
+const INK = { o: '#cdc7b1', w: '#f4f0e2', W: '#ffffff', c: '#dcd6c2', O: '#2f9a48', g: '#5ccb65', d: '#46b257' };
+const BODY = ['.......oooo.......', '.....oowwwwoo.....', '...oowwwwwwwwoo...', '..owwWWwwwwwwwwo..', '..owWWwwwwwwwwwo..', '..owWwwwwwwwwwwo..', '..owwwwwwwwwwwco..', '..owwwwwwwwwwwco..', '..owwwwwwwwwwwco..', '..owwwwwwwwwwwco..',
+  '..OggggggggggggO..', '..OggggggggggggO..', '..OggggggggggggO..', '..OggggggggggggO..', '..OggggggggggddO..', '..OggggggggggddO..', '..OggggggggggddO..', '..OOggggggggggOO..', '...OOOOOOOOOOOO...', '.....ggg..ggg.....'];
+const OX = 3, OY = 0, COLS = 24, ROWS = 20; // where the body sits on the grid; the margin beside it is for sparkles
+const both = pts => pts.flatMap(([x, y, c]) => [[x, y, c], [17 - x, y, c]]); // the pill is symmetric
+const ARMS_DOWN = both([[1, 10, INK.O], [0, 11, INK.O], [1, 11, INK.g], [2, 11, INK.g], [1, 12, INK.O]]);
+const ARMS_UP = both([[1, 8, INK.O], [0, 9, INK.O], [1, 9, INK.g], [0, 10, INK.O], [1, 10, INK.g], [2, 10, INK.g], [1, 11, INK.O]]);
+const OPEN = [[5, 5, WHITE], [6, 5, K], [5, 6, K], [6, 6, K], [11, 5, WHITE], [12, 5, K], [11, 6, K], [12, 6, K]];
+const SHUT = both([[5, 6, K], [6, 6, K]]);
+const CHEEKS = both([[3, 8, PINK], [4, 8, PINK]]);
+const eyes = f => (f % 16 === 15 ? SHUT : OPEN); // a blink every four seconds
+const twinkle = (pts, f, c) => pts.flatMap(([x, y], i) => { const ph = (f + i * 2) % 6; return ph === 0 || ph === 2 ? [[x, y, c]] : ph === 1 ? [[x, y, WHITE], [x - 1, y, c], [x + 1, y, c], [x, y - 1, c], [x, y + 1, c]] : []; });
+// word and its colour · face: pixels on the body · arms · air: pixels around it (grid positions)
+const PET = {
+  moon: { word: 'over the moon', ink: '#ffd34d', arms: f => (f % 4 < 2 ? ARMS_UP : ARMS_DOWN),
+    face: () => [...both([[4, 6, K], [5, 5, K], [6, 5, K], [7, 6, K]]), ...CHEEKS, [7, 7, K], [8, 7, K], [9, 7, K], [10, 7, K], [7, 8, K], [8, 8, PINK], [9, 8, PINK], [10, 8, K], [8, 9, K], [9, 9, K]],
+    air: f => twinkle([[1, 4], [22, 6], [1, 15], [22, 14]], f, '#ffe98a') },
+  happy: { word: 'happy', ink: '#5ccb65', arms: f => (f % 16 < 2 ? ARMS_UP : ARMS_DOWN), // a little wave now and then
+    face: f => [...eyes(f), ...CHEEKS, [7, 7, K], [10, 7, K], [8, 8, K], [9, 8, K]],
+    air: f => twinkle([[1, 5], [22, 12]], f >> 1, '#b6f9de') },
+  calm: { word: 'calm', ink: '#b3a6ff', face: f => [...eyes(f), ...CHEEKS, [8, 8, K], [9, 8, K]] },
+  worried: { word: 'worried', ink: '#6fa8ff',
+    face: f => [...eyes(f), ...both([[5, 3, K], [6, 2, K]]), [7, 8, K], [8, 7, K], [9, 8, K], [10, 7, K], [14, 3 + (f % 4), TEAR], [14, 4 + (f % 4), TEAR]] },
+  wrecked: { word: 'wrecked', ink: '#a2a7b9',
+    face: f => [...both([[4, 5, K], [6, 5, K], [5, 6, K], [4, 7, K], [6, 7, K]]), [8, 8, K], [9, 8, K], [7, 9, K], [10, 9, K], [5, 8 + (f % 4), TEAR], [12, 8 + ((f + 2) % 4), TEAR]] },
+};
+let pet = null, frame = 0, drawn = '';
+function drawPet() {
+  if (!pet) return;
+  const m = PET[pet.mood];
+  const g = Array.from({ length: ROWS }, () => Array(COLS).fill(''));
+  BODY.forEach((row, y) => { for (let x = 0; x < row.length; x++) if (row[x] !== '.') g[y + OY][x + OX] = INK[row[x]]; });
+  for (const [x, y, c] of [...(m.arms ? m.arms(frame) : ARMS_DOWN), ...m.face(frame)]) g[y + OY][x + OX] = c;
+  for (const [x, y, c] of m.air ? m.air(frame) : []) if (g[y] && g[y][x] === '') g[y][x] = c;
+  let out = '';
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS;) {
+    const c = g[y][x]; let n = 1; while (x + n < COLS && g[y][x + n] === c) n++;
+    if (c) out += `<rect x="${x}" y="${y}" width="${n}" height="1" fill="${c}"/>`; // colours come from the tables above only
+    x += n;
+  }
+  if (out !== drawn) { $('pet-art').innerHTML = out; drawn = out; }
+}
+setInterval(() => { frame++; if (screen === 'pet') drawPet(); }, 250);
+
+let lineT = 0;
+function paintPet(d) {
+  const p = d.pet && PET[d.pet.mood] ? d.pet : null, was = pet;
+  if (!p) { pet = null; if (screen === 'pet' && !PIN) show('prices'); return; }
+  pet = { mood: p.mood, name: String(p.name || 'Pet'), line: String(p.line || '') };
+  const m = PET[pet.mood], art = $('pet-art'), say = $('say-t');
+  art.setAttribute('class', `m-${pet.mood}`);
+  const mood = $('pet-mood'), word = el('span', '', m.word); word.style.color = m.ink;
+  mood.replaceChildren(`${pet.name} is `, word);
+  if (say.textContent !== pet.line) { // the old line fades out before the new one comes in
+    clearTimeout(lineT); say.style.opacity = say.textContent ? '0' : '1';
+    lineT = setTimeout(() => { say.textContent = pet ? pet.line : ''; say.style.opacity = '1'; }, say.textContent ? 300 : 0);
+  }
+  $('pet-strip').replaceChildren(...(d.coins || []).map(c => {
+    const ch = c.change24h == null ? NaN : Number(c.change24h), item = el('div'), pct = el('b', ch > 0 ? 'up' : ch < 0 ? 'down' : '', Number.isFinite(ch) ? `${ch > 0 ? '▲' : ch < 0 ? '▼' : ''}${Math.abs(ch).toFixed(1)}%` : '—');
+    item.append(el('span', '', String(c.coin)), pct); return item;
+  }));
+  drawPet();
+  if (was && was.mood !== pet.mood && !PIN) show('pet'); // a change of mood is worth showing straight away
+}
+
+// ---- screens: prices and the pet take turns; ?screen=prices or ?screen=pet keeps one of them up
+const PIN = (v => (v === 'pet' || v === 'prices' ? v : null))(new URLSearchParams(location.search).get('screen'));
+const TURN = { prices: 20000, pet: 12000 };
+let screen = 'prices', turnT = 0;
+function show(name) {
+  screen = name; stage.classList.toggle('s-pet', name === 'pet'); clearTimeout(turnT);
+  if (name === 'pet') drawPet();
+  if (!PIN) turnT = setTimeout(() => show(screen === 'prices' && pet ? 'pet' : 'prices'), TURN[name]);
+}
+show(PIN || 'prices');
 
 // ---- prices: asked for every 3 seconds; the ring greys out when the answers stop coming
 let okAt = 0;

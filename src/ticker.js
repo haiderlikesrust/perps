@@ -1,8 +1,9 @@
 import { fetchJson, log, round } from './util.js';
+import { Pet } from './pet.js';
 
 /**
  * Public market ticker for the NZXT Kraken LCD page (/nzxt): prices the bot already streams from Hyperliquid, plus the
- * crypto Fear & Greed index. Nothing about the bot, its account or its trades goes out through here — the page and
+ * crypto Fear & Greed index and the market pet (src/pet.js). Nothing about the bot, its account or its trades goes out through here — the page and
  * this endpoint are reachable without the dashboard password, because NZXT CAM cannot sign in.
  */
 const COINS = ['SOL', 'BTC', 'ETH'];
@@ -10,8 +11,8 @@ const FNG_URL = 'https://api.alternative.me/fng/?limit=1';
 const sig = x => Number(Number(x).toPrecision(6));
 
 export class Ticker {
-  constructor(market, fetcher = fetchJson) {
-    this.market = market; this.fetcher = fetcher;
+  constructor(market, fetcher = fetchJson, pet = new Pet()) {
+    this.market = market; this.fetcher = fetcher; this.pet = pet;
     this.cache = null; this.cacheAt = 0;
     this.fng = null; this.fngTriedAt = 0;
   }
@@ -29,7 +30,8 @@ export class Ticker {
       if (spark.length && price) spark.push(sig(price));
       return { coin, price: price ? sig(price) : null, change24h: price && prev ? round((price / prev - 1) * 100, 2) : null, spark };
     });
-    this.cache = { t: now, coins, fearGreed: this.fng && now - this.fng.at < 36 * 3600e3 ? { value: this.fng.value, label: this.fng.label } : null };
+    const fearGreed = this.fng && now - this.fng.at < 36 * 3600e3 ? { value: this.fng.value, label: this.fng.label } : null;
+    this.cache = { t: now, coins, fearGreed, pet: this.pet.view(coins, fearGreed, now) };
     this.cacheAt = now;
     return this.cache;
   }

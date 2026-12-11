@@ -176,6 +176,13 @@ export default {
     minTrades: 5,            // post-mortems needed before lessons are drawn from them
   },
 
+  // The NZXT LCD page (/nzxt). Its pet says one line about the market, written by ai.fastModel: a fraction of a cent
+  // each, at most one every lineMinutes and only while a display is on. It stops for the day once AI spending reaches
+  // budgetShare of ai.dailyBudgetUsd, so the pet can never use up what the trading decisions need.
+  display: {
+    pet: { name: 'Mochi', useAI: true, lineMinutes: 10, budgetShare: 0.8 },
+  },
+
   backup: { enabled: true, keepDays: 7 }, // daily snapshot of the journal and state files in data/backups/
 
   // The dashboard always asks for the password in DASHBOARD_PASSWORD (.env). host '127.0.0.1' = this computer only;

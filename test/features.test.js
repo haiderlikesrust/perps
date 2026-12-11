@@ -663,9 +663,64 @@ test('nzxt display: the price page and its ticker are public, carry market price
     assert.match(await page.text(), /onMonitoringDataUpdate/);
     const tick = await fetch(`${base}/api/ticker`);
     assert.equal(tick.status, 200);
-    assert.deepEqual(Object.keys(await tick.json()).sort(), ['coins', 'fearGreed', 't']);
+    const body = await tick.json();
+    assert.deepEqual(Object.keys(body).sort(), ['coins', 'fearGreed', 'pet', 't']);
+    assert.deepEqual([body.pet.mood, body.pet.by, body.pet.score], ['happy', 'stock', 3.26], 'no AI client here, so the pet speaks its stock lines');
     assert.equal((await fetch(`${base}/api/state`)).status, 401, 'everything else still needs the password');
     assert.equal((await fetch(`${base}/`, { redirect: 'manual' })).status, 302);
     assert.equal((await fetch(`${base}/login`)).headers.get('x-frame-options'), 'DENY');
   } finally { server.close(); }
+});
+
+test('market pet: the mood follows the day, the AI writes its line within limits, stock lines cover every failure', async () => {
+  const { Pet, cleanLine } = await import('../src/pet.js');
+  const coins = (a, b, c) => [{ coin: 'SOL', price: 100, change24h: a, spark: [98, 99, 100] }, { coin: 'BTC', price: 1, change24h: b, spark: [] }, { coin: 'ETH', price: 1, change24h: c, spark: [] }];
+  const wait = () => new Promise(r => setTimeout(r, 5));
+  const MIN = 60e3, T = Date.now();
+
+  assert.equal(new Pet().view(coins(null, null, null), null, T), null, 'nothing to feel before the first prices');
+  for (const [day, mood] of [[7, 'moon'], [2, 'happy'], [-0.5, 'calm'], [-3, 'worried'], [-9, 'wrecked']]) {
+    const v = new Pet().view(coins(day, day, day), null, T);
+    assert.deepEqual([v.mood, v.by, v.name, typeof v.line], [mood, 'stock', 'Mochi', 'string']);
+  }
+  const steady = new Pet();
+  assert.equal(steady.view(coins(1.6, 1.6, 1.6), null, T).mood, 'happy');
+  assert.equal(steady.view(coins(1.4, 1.4, 1.4), null, T).mood, 'happy', 'a hair under the line does not flip the mood');
+  assert.equal(steady.view(coins(1, 1, 1), null, T).mood, 'calm');
+
+  const asked = [];
+  const llm = { enabled: true, usage: { usd: 0 }, cfg: { dailyBudgetUsd: 5 }, json: async q => { asked.push(q); return { line: '  "SOL is <b>up</b> six percent and I feel\n nothing"  ' }; } };
+  const pet = new Pet(llm, { ai: { fastModel: 'fast-model' }, display: { pet: { name: 'Bit' } } });
+  assert.equal(pet.view(coins(6, 7, 8), { value: 80, label: 'Greed' }, T).by, 'stock', 'a stock line while the first one is being written');
+  await wait();
+  const said = pet.view(coins(6, 7, 8), null, T + 1000);
+  assert.deepEqual([said.name, said.mood, said.by, said.line], ['Bit', 'moon', 'ai', 'SOL is b up /b six percent and I feel nothing'], 'markup and quotes never reach the page');
+  assert.deepEqual([asked.length, asked[0].model, asked[0].tag, asked[0].retries], [1, 'fast-model', 'pet', 0]);
+  assert.ok(asked[0].maxTokens <= 150, 'a line is a few words, not an essay');
+  assert.deepEqual(Object.keys(asked[0].user).sort(), ['average_change_24h_pct', 'coins', 'fear_greed', 'mood', 'recent_lines'], 'the model sees market numbers only');
+  assert.equal(asked[0].user.coins[0].change_1h_pct, 2.04);
+
+  pet.view(coins(6, 7, 8), null, T + 5 * MIN); await wait();
+  assert.equal(asked.length, 1, 'one line every ten minutes, however often the display asks');
+  pet.view(coins(6, 7, 8), null, T + 11 * MIN); await wait();
+  assert.equal(asked.length, 2);
+  assert.deepEqual(asked[1].user.recent_lines, ['SOL is b up /b six percent and I feel nothing'], 'it is shown what it said before');
+  const turned = pet.view(coins(-6, -7, -8), null, T + 12 * MIN); await wait();
+  assert.deepEqual([turned.mood, turned.by, asked.length], ['wrecked', 'stock', 2], 'a line written for another mood is dropped, and the model is not asked again within three minutes');
+  pet.view(coins(-6, -7, -8), null, T + 15 * MIN); await wait();
+  assert.equal(asked.length, 3, 'a change of mood gets a new line without waiting the full ten minutes');
+
+  const spent = new Pet({ ...llm, usage: { usd: 4.1 } }, {});
+  spent.view(coins(6, 7, 8), null, T); await wait();
+  assert.equal(asked.length, 3, 'past 80% of the daily AI budget the pet stops asking');
+  const off = new Pet(llm, { display: { pet: { useAI: false } } });
+  off.view(coins(6, 7, 8), null, T); await wait();
+  assert.equal(asked.length, 3);
+  const broken = new Pet({ ...llm, json: async () => { throw new Error('model down'); } }, {});
+  broken.view(coins(6, 7, 8), null, T); await wait();
+  assert.equal(broken.view(coins(6, 7, 8), null, T + 1000).by, 'stock');
+  const silent = new Pet({ ...llm, json: async () => ({ line: ' <> ' }) }, {});
+  silent.view(coins(6, 7, 8), null, T); await wait();
+  assert.equal(silent.view(coins(6, 7, 8), null, T + 1000).by, 'stock', 'an empty reply is not a line');
+  assert.ok(cleanLine('word '.repeat(60)).length <= 90);
 });
