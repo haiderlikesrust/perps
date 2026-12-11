@@ -16,34 +16,35 @@
   #ring .top { transition: stroke .6s; } .stale #ring .top { stroke: #343744; }
   #ring .mark { transition: opacity .4s; }
 
-  #clock { position: absolute; top: 40px; left: 0; right: 0; text-align: center; font-size: 50px; font-weight: 600; letter-spacing: -.8px; line-height: 1; }
-  #date { position: absolute; top: 99px; left: 0; right: 0; text-align: center; font-size: 17px; font-weight: 500; letter-spacing: .3px; color: #9aa0b4; line-height: 1; }
+  #clock { position: absolute; top: 34px; left: 0; right: 0; text-align: center; font-size: 58px; font-weight: 620; letter-spacing: -1px; line-height: 1; }
+  #date { position: absolute; top: 99px; left: 0; right: 0; text-align: center; font-size: 20px; font-weight: 550; letter-spacing: .3px; color: #a4aabd; line-height: 1; }
   .stale #date { color: #ff8f8f; }
 
-  #rows { position: absolute; top: 140px; left: 84px; width: 472px; transition: opacity .6s; }
+  #rows { position: absolute; top: 128px; left: 80px; width: 480px; transition: opacity .6s; }
   .stale #rows { opacity: .4; }
-  .row { position: relative; display: grid; grid-template-columns: 50px 96px 78px 1fr; column-gap: 13px; align-items: center; height: 99px; }
+  .row { position: relative; display: grid; grid-template-columns: 58px 104px 1fr; column-gap: 14px; align-items: center; height: 108px; }
   .row + .row::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 1px; background: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, .16) 18%, rgba(255, 255, 255, .16) 82%, rgba(255, 255, 255, 0)); }
-  .logo { width: 50px; height: 50px; display: block; }
-  .sym { font-size: 26px; font-weight: 680; letter-spacing: .4px; line-height: 1; }
-  .chg { display: flex; align-items: center; gap: 5px; margin-top: 9px; font-size: 18px; font-weight: 600; line-height: 1; white-space: nowrap; color: #9aa0b4; }
-  .chg i { font-style: normal; font-size: 11px; }
+  .logo { position: relative; width: 58px; height: 58px; display: block; }
+  .sym { position: relative; font-size: 32px; font-weight: 700; letter-spacing: .4px; line-height: 1; }
+  .chg { position: relative; display: flex; align-items: center; gap: 5px; margin-top: 9px; font-size: 22px; font-weight: 650; line-height: 1; white-space: nowrap; color: #a4aabd; }
+  .chg i { font-style: normal; font-size: 13px; }
   .chg.up { color: #48e6a8; } .chg.down { color: #ff7d7d; }
-  .spark { display: block; overflow: visible; }
-  .px { text-align: right; font-size: 50px; font-weight: 640; letter-spacing: -1.1px; line-height: 1; white-space: nowrap; transition: color 1.2s; }
-  .px .cur { font-size: 24px; font-weight: 500; color: #858aa0; margin-right: 3px; vertical-align: 11px; letter-spacing: 0; }
-  .px .dec { font-size: 25px; font-weight: 560; color: #bfc4d4; letter-spacing: 0; }
+  /* the day's chart sits behind each row, so the symbol and the price can use the whole width */
+  .spark { position: absolute; left: 72px; top: 24px; width: 408px; height: 66px; display: block; overflow: visible; pointer-events: none; }
+  .px { position: relative; text-align: right; font-size: 62px; font-weight: 660; letter-spacing: -1.4px; line-height: 1; white-space: nowrap; transition: color 1.2s; text-shadow: 0 0 3px #05060a, 0 0 12px #05060a, 0 0 22px #05060a; }
+  .px .cur { font-size: 30px; font-weight: 550; color: #8f95aa; margin-right: 4px; vertical-align: 14px; letter-spacing: 0; }
+  .px .dec { font-size: 31px; font-weight: 600; color: #c6cad8; letter-spacing: 0; }
   .px.tick-up { color: #7df0c0; transition: none; } .px.tick-down { color: #ffa3a3; transition: none; }
 
-  #foot { position: absolute; top: 452px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 15px; }
-  #pc { display: flex; gap: 30px; } #pc[hidden], #fg[hidden] { display: none; }
+  #foot { position: absolute; top: 461px; left: 0; right: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  #pc { display: flex; gap: 24px; } #pc[hidden], #fg[hidden] { display: none; }
   .stat { display: flex; align-items: baseline; gap: 7px; line-height: 1; }
-  .stat span { font-size: 12.5px; font-weight: 650; letter-spacing: 1.1px; color: #8d93a8; text-transform: uppercase; }
-  .stat b { font-size: 25px; font-weight: 620; }
+  .stat span { font-size: 15px; font-weight: 700; letter-spacing: 1px; color: #979db2; text-transform: uppercase; }
+  .stat b { font-size: 31px; font-weight: 650; }
   #fg { text-align: center; line-height: 1; }
-  #fg .k { font-size: 12px; font-weight: 650; letter-spacing: 1.6px; color: #8d93a8; text-transform: uppercase; }
-  #fg .v { margin-top: 7px; display: flex; align-items: baseline; justify-content: center; gap: 8px; }
-  #fg b { font-size: 34px; font-weight: 650; letter-spacing: -.5px; } #fg em { font-style: normal; font-size: 18px; font-weight: 550; color: #c9cddb; }
+  #fg .k { font-size: 14px; font-weight: 700; letter-spacing: 1.6px; color: #979db2; text-transform: uppercase; }
+  #fg .v { margin-top: 6px; display: flex; align-items: baseline; justify-content: center; gap: 9px; }
+  #fg b { font-size: 40px; font-weight: 680; letter-spacing: -.5px; } #fg em { font-style: normal; font-size: 23px; font-weight: 600; color: #d0d4e0; }
 </style>
 </head>
 <body>
@@ -55,10 +56,10 @@
       <linearGradient id="g-sol" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#9945ff"/><stop offset="1" stop-color="#14f195"/></linearGradient>
     </defs>
     <!-- the upper 240° is decoration (and goes grey when prices stop arriving); the lower 100° is the Fear & Greed gauge -->
-    <path class="top" d="M53.3,474 A308,308 0 1 1 586.7,474" fill="none" stroke="url(#g-top)" stroke-width="5" stroke-linecap="round"/>
-    <path d="M84.1,518 A308,308 0 0 0 555.9,518" fill="none" stroke="rgba(255,255,255,.10)" stroke-width="8" stroke-linecap="round"/>
-    <path id="fg-arc" d="M84.1,518 A308,308 0 0 0 555.9,518" fill="none" stroke="url(#g-fg)" stroke-width="8" stroke-linecap="round" opacity="0"/>
-    <circle id="fg-mark" class="mark" r="10" fill="#fff" stroke="#05060a" stroke-width="4" opacity="0"/>
+    <path class="top" d="M53.3,474 A308,308 0 1 1 586.7,474" fill="none" stroke="url(#g-top)" stroke-width="7" stroke-linecap="round"/>
+    <path d="M84.1,518 A308,308 0 0 0 555.9,518" fill="none" stroke="rgba(255,255,255,.10)" stroke-width="11" stroke-linecap="round"/>
+    <path id="fg-arc" d="M84.1,518 A308,308 0 0 0 555.9,518" fill="none" stroke="url(#g-fg)" stroke-width="11" stroke-linecap="round" opacity="0"/>
+    <circle id="fg-mark" class="mark" r="13" fill="#fff" stroke="#05060a" stroke-width="5" opacity="0"/>
   </svg>
   <div id="clock">--:--</div>
   <div id="date">connecting…</div>
@@ -98,16 +99,16 @@ for (const [coin, color, mark] of COINS) {
   const row = el('div', 'row');
   const logo = svg('svg', { class: 'logo', viewBox: '0 0 48 48' }); logo.innerHTML = mark; // static markup from the table above
   const left = el('div'), sym = el('div', 'sym', coin), chg = el('div', 'chg'), arrow = el('i'), pct = el('span', '', '—'); chg.append(arrow, pct); left.append(sym, chg);
-  const spark = svg('svg', { class: 'spark', width: '78', height: '40', viewBox: '0 0 78 40' });
+  const spark = svg('svg', { class: 'spark', viewBox: '0 0 408 66', preserveAspectRatio: 'none' });
   const grad = svg('linearGradient', { id: `a-${coin}`, x1: '0', y1: '0', x2: '0', y2: '1' });
-  grad.append(svg('stop', { offset: '0', 'stop-color': color, 'stop-opacity': '.38' }), svg('stop', { offset: '1', 'stop-color': color, 'stop-opacity': '0' }));
-  const area = svg('path', { fill: `url(#a-${coin})` }), line = svg('path', { fill: 'none', stroke: color, 'stroke-width': '2.6', 'stroke-linejoin': 'round', 'stroke-linecap': 'round' });
-  const end = svg('circle', { r: '3.6', fill: '#fff', stroke: color, 'stroke-width': '2', visibility: 'hidden' });
-  spark.append(grad, area, line, end);
+  grad.append(svg('stop', { offset: '0', 'stop-color': color, 'stop-opacity': '.26' }), svg('stop', { offset: '1', 'stop-color': color, 'stop-opacity': '0' }));
+  const area = svg('path', { fill: `url(#a-${coin})` }), line = svg('path', { fill: 'none', stroke: color, 'stroke-width': '3', 'stroke-linejoin': 'round', 'stroke-linecap': 'round', opacity: '.5' });
+  // (appended first, so the logo, the symbol and the price are drawn on top of it)
+  spark.append(grad, area, line);
   const px = el('div', 'px'), cur = el('span', 'cur', '$'), whole = el('span', '', '—'), dec = el('span', 'dec');
   px.append(cur, whole, dec);
-  row.append(logo, left, spark, px); $('rows').append(row);
-  rows[coin] = { chg, arrow, pct, area, line, end, px, whole, dec, last: null, flash: 0 };
+  row.append(spark, logo, left, px); $('rows').append(row);
+  rows[coin] = { chg, arrow, pct, area, line, px, whole, dec, last: null, flash: 0 };
 }
 
 function priceParts(p) {
@@ -117,12 +118,11 @@ function priceParts(p) {
 }
 function drawSpark(r, v) {
   const n = Array.isArray(v) ? v.map(Number).filter(Number.isFinite) : [];
-  if (n.length < 2) { r.line.setAttribute('d', ''); r.area.setAttribute('d', ''); r.end.setAttribute('visibility', 'hidden'); return; }
+  if (n.length < 2) { r.line.setAttribute('d', ''); r.area.setAttribute('d', ''); return; }
   const lo = Math.min(...n), hi = Math.max(...n), sp = hi - lo || 1;
-  const x = i => 2 + (i / (n.length - 1)) * 72, y = val => 33 - ((val - lo) / sp) * 28;
+  const x = i => (i / (n.length - 1)) * 408, y = val => 56 - ((val - lo) / sp) * 50;
   const d = n.map((val, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(val).toFixed(1)}`).join('');
-  r.line.setAttribute('d', d); r.area.setAttribute('d', `${d}L74,40L2,40Z`);
-  r.end.setAttribute('cx', x(n.length - 1).toFixed(1)); r.end.setAttribute('cy', y(n[n.length - 1]).toFixed(1)); r.end.setAttribute('visibility', 'visible');
+  r.line.setAttribute('d', d); r.area.setAttribute('d', `${d}L408,66L0,66Z`);
 }
 /** Fear & Greed on the lower arc of the ring: 0 at the left end (140°), 100 at the right end (40°). */
 function drawGauge(f) {
